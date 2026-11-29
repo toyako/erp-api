@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { TransferService } from "../src/application/transfer.service"
+import { TENANT_ID } from "../src/application/sales.service"
 import { DomainError } from "../src/domain/ports"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
 
@@ -183,6 +184,33 @@ describe("TransferService", () => {
     expect((await transfer.findTransfer(created.id)).rejectReason).toBe("源仓盘点中")
     await expect(transfer.approveTransfer(created.id)).rejects.toMatchObject({ code: "INVALID_STATE", status: 409 })
     await expect(transfer.cancelTransfer(created.id)).rejects.toMatchObject({ code: "INVALID_STATE", status: 409 })
+  })
+
+  it("库位按名称也能建单：批次 location 是仓库名称、编码不同时仍能建单并完成", async () => {
+    const { db, transfer } = makeServices()
+    const sku = await firstSku(db)
+    // 线上真实情况：仓库编码 WH009、名称“测试仓”，批次 location 存的是名称
+    await db.saveWarehouse({ id: "00000000-0000-4000-8000-000000000611", tenantId: TENANT_ID, code: "WH009", name: "测试仓", enabled: true })
+    await db.saveLot({ id: "00000000-0000-4000-8000-000000000299", tenantId: TENANT_ID, skuId: sku.id, batchCode: "BATCH-TEST", location: "测试仓", availableQty: 10, reservedQty: 0, totalQty: 10 })
+    const created = await transfer.createTransfer({ skuId: sku.id, fromLocation: "测试仓", toLocation: "华东仓", quantity: 2 })
+    expect(created.status).toBe("draft")
+    // 同仓库的不同写法：源“测试仓”（名称）与目标 WH009（编码）是同一仓库
+    await expect(
+      transfer.createTransfer({ skuId: sku.id, fromLocation: "测试仓", toLocation: "WH009", quantity: 1 })
+    ).rejects.toMatchObject({ code: "INVALID_STATE", status: 400 })
+    // 不存在的库位报 400
+    await expect(
+      transfer.createTransfer({ skuId: sku.id, fromLocation: "不存在的仓", toLocation: "华东仓", quantity: 1 })
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 400 })
+    // 走完流程：名称库位的批次能扣数、目标新建同批次
+    await transfer.submitTransfer(created.id)
+    await transfer.approveTransfer(created.id)
+    const done = await transfer.completeTransfer(created.id)
+    expect(done.status).toBe("completed")
+    expect(done.batchCode).toBe("BATCH-TEST")
+    const lots = await lotsOf(db, sku.id)
+    expect(lots.find((l) => l.location === "测试仓")!.availableQty).toBe(8)
+    expect(lots.find((l) => l.location === "华东仓" && l.batchCode === "BATCH-TEST")!.availableQty).toBe(2)
   })
 
   it("提交后可取消；已通过可取消；取消后不可再提交", async () => {

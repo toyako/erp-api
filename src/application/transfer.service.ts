@@ -9,6 +9,7 @@ import type {
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
 import { assertTransferTransition } from '../domain/transfer-state';
+import { findWarehouseByCodeOrName, lotBelongsToWarehouse } from '../domain/warehouse-location';
 import { TENANT_ID } from './sales.service';
 
 @Injectable()
@@ -25,19 +26,25 @@ export class TransferService {
     return found;
   }
 
-  /** 建单校验：SKU 存在、源库位与目标库位不同、两端都须是已启用的仓库；建单时不扣库存 */
+  /**
+   * 建单校验：SKU 存在、源库位与目标库位是不同仓库、两端都须是已启用的仓库；建单时不扣库存。
+   * 库位值可能是编码也可能是名称（批次 location 旧数据是名称、新建仓库用编码），
+   * 按编码或名称解析到仓库档案后再比对——同仓库的不同写法（如“主仓”与 WH001）也算相同。
+   */
   async createTransfer(input: CreateTransferRequest): Promise<Transfer> {
-    if (input.fromLocation === input.toLocation) {
-      throw new DomainError('INVALID_STATE', '源库位与目标库位不能相同', 400);
+    const from = await findWarehouseByCodeOrName(this.db, input.fromLocation);
+    if (!from || !from.enabled) {
+      throw new DomainError('NOT_FOUND', `源库位 ${input.fromLocation} 不是已启用的仓库，请先在仓库档案里建好`, 400);
+    }
+    const to = await findWarehouseByCodeOrName(this.db, input.toLocation);
+    if (!to || !to.enabled) {
+      throw new DomainError('NOT_FOUND', `目标库位 ${input.toLocation} 不是已启用的仓库，请先在仓库档案里建好`, 400);
+    }
+    if (from.id === to.id) {
+      throw new DomainError('INVALID_STATE', '源库位与目标库位是同一个仓库，不能调拨', 400);
     }
     const sku = await this.db.findSku(input.skuId);
     if (!sku) throw new DomainError('NOT_FOUND', `SKU ${input.skuId} 不存在`, 404);
-    for (const location of [input.fromLocation, input.toLocation]) {
-      const warehouse = await this.db.findWarehouseByCode(location);
-      if (!warehouse || !warehouse.enabled) {
-        throw new DomainError('NOT_FOUND', `仓库 ${location} 不存在或已停用`, 400);
-      }
-    }
     const transfer: Transfer = {
       id: randomUUID(),
       tenantId: TENANT_ID,
@@ -96,9 +103,14 @@ export class TransferService {
       const transfer = await tx.findTransfer(id);
       if (!transfer) throw new DomainError('NOT_FOUND', `调拨单 ${id} 不存在`, 404);
       assertTransferTransition(transfer.status, 'completed');
+      const fromWarehouse = await findWarehouseByCodeOrName(tx, transfer.fromLocation);
+      const toWarehouse = await findWarehouseByCodeOrName(tx, transfer.toLocation);
+      if (!fromWarehouse || !toWarehouse) {
+        throw new DomainError('NOT_FOUND', '调拨单的库位不是已启用的仓库', 400);
+      }
       const lots = await this.collectAllLots(tx);
       const source = lots
-        .filter((l) => l.skuId === transfer.skuId && l.location === transfer.fromLocation)
+        .filter((l) => l.skuId === transfer.skuId && lotBelongsToWarehouse(l.location, fromWarehouse))
         .sort((a, b) => a.batchCode.localeCompare(b.batchCode))[0];
       if (!source) {
         throw new DomainError('CONFLICT', `源库位 ${transfer.fromLocation} 没有该 SKU 的批次`, 409);
@@ -110,7 +122,7 @@ export class TransferService {
       source.totalQty -= transfer.quantity;
       await tx.saveLot(source);
       const dest = lots.find(
-        (l) => l.skuId === transfer.skuId && l.location === transfer.toLocation && l.batchCode === source.batchCode,
+        (l) => l.skuId === transfer.skuId && lotBelongsToWarehouse(l.location, toWarehouse) && l.batchCode === source.batchCode,
       );
       if (dest) {
         dest.availableQty += transfer.quantity;

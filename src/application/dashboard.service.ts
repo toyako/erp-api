@@ -11,6 +11,7 @@ import type {
   ReceivableRow,
   ReportRange,
   ReportSummary,
+  Rma,
   SalesOrder,
   TodoItem,
   TodoListQuery,
@@ -43,6 +44,24 @@ function paginate<T>(items: T[], params: PageQueryParams): Page<T> {
     page: params.page,
     pageSize: params.pageSize,
   };
+}
+
+/**
+ * 已退款汇总：按订单汇总已退款（status='refunded'）退货单的退款金额。
+ * 退款没有单独的财务单据，财务聚合必须在这里冲减，否则“本月已收”会把已退的钱也算进去。
+ */
+function refundedAmountsByOrder(rmas: Rma[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const r of rmas) {
+    if (r.status !== 'refunded') continue;
+    map.set(r.orderId, (map.get(r.orderId) ?? 0) + r.refundAmount.amount);
+  }
+  return map;
+}
+
+/** 净已收：已收款订单的已核销扣减该单已退款， floor 0 */
+function netSettled(order: SalesOrder, refundedByOrder: Map<string, number>): number {
+  return Math.max(0, order.total.amount - (refundedByOrder.get(order.id) ?? 0));
 }
 
 @Injectable()
@@ -437,8 +456,9 @@ export class DashboardService {
   }
 
   async getFinanceSummary(): Promise<FinanceSummary> {
-    const { orders, purchaseOrders } = await this.loadAll();
+    const { orders, purchaseOrders, rmas } = await this.loadAll();
     const ym = todayInTimezone().slice(0, 7);
+    const refundedByOrder = refundedAmountsByOrder(rmas);
     return {
       receivable: orders
         .filter((o) => o.status === 'confirmed')
@@ -448,7 +468,7 @@ export class DashboardService {
         .reduce((n, o) => n + o.total.amount, 0),
       receivedThisMonth: orders
         .filter((o) => (o.status === 'paid' || o.status === 'fulfilled') && dateInTimezone(o.createdAt).slice(0, 7) === ym)
-        .reduce((n, o) => n + o.total.amount, 0),
+        .reduce((n, o) => n + netSettled(o, refundedByOrder), 0),
       paidThisMonth: purchaseOrders
         .filter((o) => o.status === 'received' && dateInTimezone(o.createdAt).slice(0, 7) === ym)
         .reduce((n, o) => n + o.total.amount, 0),
@@ -456,7 +476,8 @@ export class DashboardService {
   }
 
   async listReceivables(params: PageQueryParams): Promise<Page<ReceivableRow>> {
-    const { orders } = await this.loadAll();
+    const { orders, rmas } = await this.loadAll();
+    const refundedByOrder = refundedAmountsByOrder(rmas);
     const rows = orders
       .filter((o) => o.status === 'confirmed' || o.status === 'paid' || o.status === 'fulfilled')
       .map((o) => ({
@@ -465,8 +486,9 @@ export class DashboardService {
         status: o.status,
         amount: o.total.amount,
         currency: o.total.currency,
-        settled: o.status === 'confirmed' ? 0 : o.total.amount,
+        settled: o.status === 'confirmed' ? 0 : netSettled(o, refundedByOrder),
         unsettled: o.status === 'confirmed' ? o.total.amount : 0,
+        refunded: refundedByOrder.get(o.id) ?? 0,
         createdAt: o.createdAt,
       }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));

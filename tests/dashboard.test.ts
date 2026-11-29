@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DashboardService } from "../src/application/dashboard.service"
 import { PurchaseService } from "../src/application/purchase.service"
+import { RmaService } from "../src/application/rma.service"
 import { SalesService, TENANT_ID } from "../src/application/sales.service"
 import { StocktakeService } from "../src/application/stocktake.service"
 import { TransferService } from "../src/application/transfer.service"
@@ -168,6 +169,23 @@ describe("DashboardService", () => {
     const p2 = await dashboard.listReceivables({ page: 2, pageSize: 2 })
     expect(p2.items).toHaveLength(1)
     expect(p2.total).toBe(3)
+  })
+
+  it("已退款冲减已收：退货退款后应收行已核销与本月已收按净额算", async () => {
+    const { sales, db, dashboard } = makeDashboard()
+    const rma = new RmaService(db)
+    const { fulfilled } = await seedOrders(sales, db)
+    // fulfilled 单：2 × SKU-001（¥199）= ¥39800，已收款已发货；退 1 件，退款 ¥19900
+    const created = await rma.createRma({ orderId: fulfilled.id, skuId: (await firstSku(db)).id, quantity: 1, reason: "质量问题" })
+    expect(created.refundAmount).toEqual({ amount: 19900, currency: "CNY" })
+    await rma.approveRma(created.id)
+    await rma.receiveRma(created.id)
+    await rma.refundRma(created.id)
+    const page = await dashboard.listReceivables({ page: 1, pageSize: 20 })
+    const row = page.items.find((r) => r.id === fulfilled.id)!
+    expect(row).toMatchObject({ amount: 39800, settled: 19900, unsettled: 0, refunded: 19900 })
+    const f = await dashboard.getFinanceSummary()
+    expect(f.receivedThisMonth).toBe(49800)
   })
 
   it("应付行只含草稿/已提交/已入库采购单，已付与未付分开", async () => {

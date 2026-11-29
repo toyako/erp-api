@@ -2,6 +2,8 @@ import { ORDER_TRANSITIONS } from "@erp/contracts"
 import { describe, expect, it } from "vitest"
 import { addMoney, multiplyMoney, zeroMoney } from "../src/domain/money"
 import { canTransition } from "../src/domain/state-machine"
+import { findWarehouseByCodeOrName, lotBelongsToWarehouse, resolveDefaultLocationCode } from "../src/domain/warehouse-location"
+import { TENANT_ID } from "../src/application/sales.service"
 import { SalesService } from "../src/application/sales.service"
 import { DomainError } from "../src/domain/ports"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
@@ -117,5 +119,29 @@ describe("SalesService", () => {
     expect(after.reservedQty).toBe(before.reservedQty)
     expect(after.availableQty).toBe(before.availableQty - 2)
     expect(after.totalQty).toBe(before.totalQty - 2)
+  })
+})
+
+describe("库位解析（编码或名称）", () => {
+  it("按编码或名称都能解析到仓库；批次按编码或名称都算属于该仓库", async () => {
+    const db = new InMemoryDatabase()
+    await db.saveWarehouse({ id: "00000000-0000-4000-8000-000000000612", tenantId: TENANT_ID, code: "WH009", name: "测试仓", enabled: true })
+    const byCode = await findWarehouseByCodeOrName(db, "WH009")
+    expect(byCode?.name).toBe("测试仓")
+    const byName = await findWarehouseByCodeOrName(db, "测试仓")
+    expect(byName?.code).toBe("WH009")
+    expect(await findWarehouseByCodeOrName(db, "不存在的仓")).toBeNull()
+    const wh = byCode!
+    expect(lotBelongsToWarehouse("WH009", wh)).toBe(true)
+    expect(lotBelongsToWarehouse("测试仓", wh)).toBe(true)
+    expect(lotBelongsToWarehouse("华东仓", wh)).toBe(false)
+  })
+
+  it("入库默认库位解析成仓库编码；解析不到回落原值", async () => {
+    const db = new InMemoryDatabase()
+    await db.saveWarehouse({ id: "00000000-0000-4000-8000-000000000613", tenantId: TENANT_ID, code: "WH009", name: "测试仓", enabled: true })
+    expect(await resolveDefaultLocationCode(db, "测试仓")).toBe("WH009")
+    expect(await resolveDefaultLocationCode(db, "WH009")).toBe("WH009")
+    expect(await resolveDefaultLocationCode(db, "不存在的仓")).toBe("不存在的仓")
   })
 })

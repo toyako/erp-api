@@ -11,6 +11,7 @@ import type {
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
 import { assertExchangeTransition } from '../domain/exchange-state';
+import { resolveDefaultLocationCode } from '../domain/warehouse-location';
 import { TENANT_ID } from './sales.service';
 
 /** 占可退余量的状态：已审核、已收货、已换货；requested / rejected / cancelled 不占余量 */
@@ -126,7 +127,7 @@ export class ExchangeService {
           tenantId: TENANT_ID,
           skuId: exchange.returnSkuId,
           batchCode: exchange.exchangeNo,
-          location: DEFAULT_LOCATION,
+          location: await resolveDefaultLocationCode(tx, DEFAULT_LOCATION),
           availableQty: exchange.returnQty,
           reservedQty: 0,
           totalQty: exchange.returnQty,

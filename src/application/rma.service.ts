@@ -13,6 +13,7 @@ import type {
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
 import { assertRmaTransition } from '../domain/rma-state';
+import { resolveDefaultLocationCode } from '../domain/warehouse-location';
 import { TENANT_ID } from './sales.service';
 
 /** 占可退余量的状态：已审核、已收货、已退款；requested / rejected / cancelled 不占余量 */
@@ -121,7 +122,7 @@ export class RmaService {
           tenantId: TENANT_ID,
           skuId: rma.skuId,
           batchCode: rma.rmaNo,
-          location: DEFAULT_LOCATION,
+          location: await resolveDefaultLocationCode(tx, DEFAULT_LOCATION),
           availableQty: rma.quantity,
           reservedQty: 0,
           totalQty: rma.quantity,

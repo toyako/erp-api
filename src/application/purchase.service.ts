@@ -14,6 +14,7 @@ import { DatabasePort, DomainError } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
 import { assertPurchaseTransition } from '../domain/purchase-state';
 import { resolveUnitPrice } from '../domain/pricing';
+import { resolveDefaultLocationCode } from '../domain/warehouse-location';
 import { TENANT_ID } from './sales.service';
 
 @Injectable()
@@ -174,7 +175,7 @@ export class PurchaseService {
             tenantId: TENANT_ID,
             skuId: line.skuId,
             batchCode,
-            location: DEFAULT_LOCATION,
+            location: await resolveDefaultLocationCode(tx, DEFAULT_LOCATION),
             availableQty: qty,
             reservedQty: 0,
             totalQty: qty,
