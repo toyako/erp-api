@@ -613,6 +613,26 @@ export class PrismaDatabase extends DatabasePort {
     return row ? toSpu(row) : null;
   }
 
+  async saveSpu(spu: Spu) {
+    await this.client.spu.upsert({
+      where: { id: spu.id },
+      create: {
+        id: spu.id,
+        tenantId: spu.tenantId,
+        name: spu.name,
+        categoryCode: spu.categoryCode,
+        description: spu.description ?? null,
+        enabled: spu.enabled,
+      },
+      update: {
+        name: spu.name,
+        categoryCode: spu.categoryCode,
+        description: spu.description ?? null,
+        enabled: spu.enabled,
+      },
+    });
+  }
+
   async listSkus(params: PageQueryParams) {
     const [rows, total] = await Promise.all([
       this.client.sku.findMany({ orderBy: { code: 'asc' }, ...pageArgs(params) }),

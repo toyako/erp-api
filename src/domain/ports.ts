@@ -71,6 +71,7 @@ export abstract class DatabasePort {
   abstract listPrincipals(params: PageQueryParams): Promise<Page<Principal>>;
   abstract listSpus(params: PageQueryParams): Promise<Page<Spu>>;
   abstract findSpu(id: string): Promise<Spu | null>;
+  abstract saveSpu(spu: Spu): Promise<void>;
   abstract listSkus(params: PageQueryParams): Promise<Page<Sku>>;
   abstract findSku(id: string): Promise<Sku | null>;
   abstract saveSku(sku: Sku): Promise<void>;

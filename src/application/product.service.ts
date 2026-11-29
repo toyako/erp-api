@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto';
 import type {
   CreatePriceRequest,
   CreateSkuRequest,
+  CreateSpuRequest,
   PageQueryParams,
   PriceList,
   Sku,
+  Spu,
   UpdatePriceRequest,
 } from '@erp/contracts';
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
@@ -22,6 +24,40 @@ export class ProductService {
 
   listSpus(params: PageQueryParams) {
     return this.db.listSpus(params);
+  }
+
+  /** SPU 名称查重用分页循环拉全量，与 collectAllSkus 同款做法 */
+  private async collectAllSpus(): Promise<Spu[]> {
+    const all: Spu[] = [];
+    let page = 1;
+    for (;;) {
+      const result = await this.db.listSpus({ page, pageSize: 200 });
+      all.push(...result.items);
+      if (all.length >= result.total || result.items.length === 0) break;
+      page += 1;
+    }
+    return all;
+  }
+
+  /**
+   * 新建 SPU：名称在租户内唯一（导入按名称匹配 SPU，同名会歧义）。
+   * 空库建不出第一个商品的死锁就靠这个口子解开：前端在新建商品弹窗旁给入口。
+   */
+  async createSpu(input: CreateSpuRequest): Promise<Spu> {
+    const existing = await this.collectAllSpus();
+    if (existing.some((s) => s.name === input.name)) {
+      throw new DomainError('CONFLICT', `SPU 名称 ${input.name} 已存在`, 409);
+    }
+    const spu: Spu = {
+      id: randomUUID(),
+      tenantId: TENANT_ID,
+      name: input.name,
+      categoryCode: input.categoryCode,
+      description: input.description,
+      enabled: input.enabled ?? true,
+    };
+    await this.db.saveSpu(spu);
+    return spu;
   }
 
   listPrices(params: PageQueryParams): Promise<Page<PriceList>> {

@@ -194,6 +194,12 @@ export class InMemoryDatabase extends DatabasePort {
     const found = this.state.spus.find((s) => s.id === id);
     return found ? { ...found } : null;
   }
+  async saveSpu(spu: Spu) {
+    const i = this.state.spus.findIndex((s) => s.id === spu.id);
+    const copy = { ...spu };
+    if (i >= 0) this.state.spus[i] = copy;
+    else this.state.spus.push(copy);
+  }
   async listSkus(params: PageQueryParams) { return pageOf(this.state.skus.map((s) => ({ ...s })), params); }
   async findSku(id: string) {
     const found = this.state.skus.find((s) => s.id === id);

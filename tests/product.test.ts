@@ -48,6 +48,22 @@ describe("ProductService", () => {
     expect(page.items[0]).toMatchObject({ name: "云智物标准套件", categoryCode: "SOFTWARE" })
   })
 
+  it("新建 SPU 成功，名称查重 409", async () => {
+    const { product } = makeServices()
+
+    const created = await product.createSpu({ name: "测试商品A", categoryCode: "SOFTWARE" })
+    expect(created.name).toBe("测试商品A")
+    expect(created.categoryCode).toBe("SOFTWARE")
+    expect(created.enabled).toBe(true)
+
+    await expect(
+      product.createSpu({ name: "测试商品A", categoryCode: "SOFTWARE" })
+    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 })
+
+    const page = await product.listSpus({ page: 1, pageSize: 20 })
+    expect(page.total).toBe(2)
+  })
+
   it("价格列表按 SKU 升序；新建价格后定价取生效最晚的一条", async () => {
     const { db, product } = makeServices()
     const sku = await firstSku(db)

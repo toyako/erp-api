@@ -143,7 +143,7 @@ export class ImportService {
       const [spuName = '', code = '', spec = '', unit = '', priceRaw = ''] = dataRows[i] ?? [];
       const spu = spuByName.get(spuName.trim());
       if (!spu) {
-        result.errors.push({ row: rowNo, reason: `SPU ${spuName.trim() || '（空）'} 不存在，请先在商品管理新建 SPU` });
+        result.errors.push({ row: rowNo, reason: `SPU「${spuName.trim() || '（空）'}」不存在，请先在商品管理点「新建 SPU」创建该 SPU，再重新导入` });
         continue;
       }
       const parsed = CreateSkuRequestSchema.safeParse({

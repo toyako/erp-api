@@ -17,6 +17,7 @@ import {
   CreateRmaRequestSchema,
   CreateShipmentRequestSchema,
   CreateSkuRequestSchema,
+  CreateSpuRequestSchema,
   CreateStocktakeRequestSchema,
   CreateSupplierRequestSchema,
   CreateTransferRequestSchema,
@@ -62,6 +63,7 @@ import {
   type CreateRmaRequest,
   type CreateShipmentRequest,
   type CreateSkuRequest,
+  type CreateSpuRequest,
   type CreateStocktakeRequest,
   type CreateSupplierRequest,
   type CreateTransferRequest,
@@ -440,6 +442,14 @@ export class ErpController {
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
   ) {
     return this.product.listSpus(query);
+  }
+
+  /** 新建 SPU：空库建不出第一个商品的死锁口子（前端在新建商品弹窗旁给入口） */
+  @Post('products/spus')
+  createSpu(
+    @Body(new ZodValidationPipe(CreateSpuRequestSchema)) body: CreateSpuRequest,
+  ) {
+    return this.product.createSpu(body);
   }
 
   @Get('products/skus')
