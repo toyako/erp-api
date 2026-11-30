@@ -1345,7 +1345,7 @@ export class PrismaDatabase extends DatabasePort {
   }
 
   async saveRolePermissions(role: Role, rows: RolePermission[]) {
-    await this.client.$transaction([
+    const ops = [
       this.client.rolePermission.deleteMany({ where: { role } }),
       ...rows.map((r) =>
         this.client.rolePermission.create({
@@ -1360,7 +1360,13 @@ export class PrismaDatabase extends DatabasePort {
           },
         }),
       ),
-    ]);
+    ];
+    // client 可能是事务内句柄 TransactionClient（无 $transaction），与 runInTransaction 同口径处理
+    if ('$transaction' in this.client) {
+      await this.client.$transaction(ops);
+    } else {
+      for (const op of ops) await op;
+    }
   }
 
   async listExchanges(params: PageQueryParams) {
