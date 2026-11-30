@@ -429,6 +429,20 @@ model ApprovalRule {
   @@map("approval_rules")
 }
 
+/// 角色权限：按行存授权；某角色一行都没有时走代码默认（见 permission.service.ts）
+model RolePermission {
+  id         String   @id @default(uuid())
+  tenantId   String   @map("tenant_id")
+  role       String
+  permission String
+  granted    Boolean  @default(true)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @map("updated_at")
+
+  @@unique([tenantId, role, permission])
+  @@map("role_permissions")
+}
+
 /// 换货单：退一个 SKU、换入另一个 SKU；差价只记数，不走真实支付
 model Exchange {
   id            String    @id @default(uuid())

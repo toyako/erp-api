@@ -23,6 +23,8 @@ import type {
   Principal,
   PurchaseOrder,
   Rma,
+  Role,
+  RolePermission,
   SalesOrder,
   Shipment,
   Sku,
@@ -61,6 +63,7 @@ interface State {
   transfers: Transfer[];
   stocktakes: Stocktake[];
   approvalRules: ApprovalRule[];
+  rolePermissions: RolePermission[];
   auditEvents: AuditEvent[];
 }
 
@@ -151,6 +154,7 @@ function seed(): State {
     transfers,
     stocktakes,
     approvalRules,
+    rolePermissions: [],
     auditEvents: [],
   };
 }
@@ -504,6 +508,17 @@ export class InMemoryDatabase extends DatabasePort {
     const copy = { ...rule, thresholdAmount: { ...rule.thresholdAmount } };
     if (i >= 0) this.state.approvalRules[i] = copy;
     else this.state.approvalRules.push(copy);
+  }
+
+  async listRolePermissions(role: Role) {
+    return this.state.rolePermissions.filter((r) => r.role === role).map((r) => ({ ...r }));
+  }
+
+  async saveRolePermissions(role: Role, rows: RolePermission[]) {
+    this.state.rolePermissions = [
+      ...this.state.rolePermissions.filter((r) => r.role !== role),
+      ...rows.map((r) => ({ ...r })),
+    ];
   }
 
   async listExchanges(params: PageQueryParams) {

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { PrismaClient } from '@prisma/client';
 import { IamService } from './application/iam.service';
+import { PermissionService } from './application/permission.service';
 import { ApprovalRuleService } from './application/approval-rule.service';
 import { ExchangeService } from './application/exchange.service';
 import { ImportService } from './application/import.service';
@@ -38,6 +39,7 @@ function createDatabase(): DatabasePort {
   controllers: [ErpController],
   providers: [
     IamService,
+    PermissionService,
     SalesService,
     PurchaseService,
     ProductService,

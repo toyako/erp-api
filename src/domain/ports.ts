@@ -22,6 +22,8 @@ import type {
   Principal,
   PurchaseOrder,
   Rma,
+  Role,
+  RolePermission,
   SalesOrder,
   Shipment,
   Sku,
@@ -143,6 +145,9 @@ export abstract class DatabasePort {
   abstract listApprovalRules(): Promise<ApprovalRule[]>;
   abstract findApprovalRule(id: string): Promise<ApprovalRule | null>;
   abstract saveApprovalRule(rule: ApprovalRule): Promise<void>;
+  /** 角色权限：某角色一行都没有 = 走代码默认；save 全量替换该角色的所有行 */
+  abstract listRolePermissions(role: Role): Promise<RolePermission[]>;
+  abstract saveRolePermissions(role: Role, rows: RolePermission[]): Promise<void>;
   /** 换货单 */
   abstract listExchanges(params: PageQueryParams): Promise<Page<Exchange>>;
   abstract findExchange(id: string): Promise<Exchange | null>;

@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken"
 import "reflect-metadata"
 import { describe, expect, it } from "vitest"
 import { IamService } from "../src/application/iam.service"
+import { PermissionService } from "../src/application/permission.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
 import { AuthGuard, PUBLIC_KEY } from "../src/interface/http/auth.guard"
 
@@ -11,7 +12,7 @@ import { AuthGuard, PUBLIC_KEY } from "../src/interface/http/auth.guard"
 function makeGuard() {
   const db = new InMemoryDatabase()
   const iam = new IamService(db)
-  return { iam, guard: new AuthGuard(new Reflector(), iam) }
+  return { iam, guard: new AuthGuard(new Reflector(), iam, new PermissionService(db)) }
 }
 
 // vitest 的 esbuild 默认不支持装饰器：@Public() 的元数据改用 Reflect.defineMetadata 手工挂，

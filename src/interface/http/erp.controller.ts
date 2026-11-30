@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Put, Query, Req, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   AuditEventListQuerySchema,
@@ -30,6 +30,7 @@ import {
   ReceivePurchaseOrderRequestSchema,
   RejectPurchaseOrderRequestSchema,
   ResolvePriceQuerySchema,
+  RoleSchema,
   RejectExchangeRequestSchema,
   RejectRmaRequestSchema,
   RejectTransferRequestSchema,
@@ -46,6 +47,7 @@ import {
   UpdatePriceTierRequestSchema,
   UpdateWarehouseRequestSchema,
   UpdatePrincipalRequestSchema,
+  UpdateRolePermissionsRequestSchema,
   UpdateSkuRequestSchema,
   UpdateSupplierRequestSchema,
   type AuditEventListQuery,
@@ -94,10 +96,12 @@ import {
   type UpdatePriceTierRequest,
   type UpdateWarehouseRequest,
   type UpdatePrincipalRequest,
+  type UpdateRolePermissionsRequest,
   type UpdateSkuRequest,
   type UpdateSupplierRequest,
 } from '@erp/contracts';
 import { IamService } from '../../application/iam.service';
+import { PermissionService } from '../../application/permission.service';
 import { ApprovalRuleService } from '../../application/approval-rule.service';
 import { CategoryService } from '../../application/category.service';
 import { CustomerService } from '../../application/customer.service';
@@ -116,7 +120,7 @@ import { TransferService } from '../../application/transfer.service';
 import { WarehouseService } from '../../application/warehouse.service';
 import { DatabasePort, DomainError } from '../../domain/ports';
 import { AuditInterceptor } from './audit.interceptor';
-import { Public } from './auth.guard';
+import { Public, RequirePermission } from './auth.guard';
 import { ZodValidationPipe } from './zod-validation.pipe';
 
 @Controller()
@@ -124,6 +128,7 @@ import { ZodValidationPipe } from './zod-validation.pipe';
 export class ErpController {
   constructor(
     private readonly iam: IamService,
+    private readonly permissions: PermissionService,
     private readonly sales: SalesService,
     private readonly purchase: PurchaseService,
     private readonly product: ProductService,
@@ -150,11 +155,13 @@ export class ErpController {
   }
 
   /** 仪表盘汇总：聚合页不再拉全量列表 */
+  @RequirePermission('workbench.overview:view')
   @Get('dashboard/overview')
   overview() {
     return this.dashboard.getOverview();
   }
 
+  @RequirePermission('report.analysis:view')
   @Get('dashboard/report')
   report(
     @Query(new ZodValidationPipe(ReportQuerySchema)) query: ReportQuery,
@@ -162,6 +169,7 @@ export class ErpController {
     return this.dashboard.getReport(query.range);
   }
 
+  @RequirePermission('report.analysis:view')
   @Get('dashboard/purchase-report')
   purchaseReport(
     @Query(new ZodValidationPipe(ReportQuerySchema)) query: ReportQuery,
@@ -169,6 +177,7 @@ export class ErpController {
     return this.dashboard.getPurchaseReport(query.range);
   }
 
+  @RequirePermission('workbench.todo:view')
   @Get('dashboard/todos')
   todos(
     @Query(new ZodValidationPipe(TodoListQuerySchema)) query: TodoListQuery,
@@ -176,11 +185,13 @@ export class ErpController {
     return this.dashboard.listTodos(query);
   }
 
+  @RequirePermission('finance.receivables:view')
   @Get('dashboard/finance-summary')
   financeSummary() {
     return this.dashboard.getFinanceSummary();
   }
 
+  @RequirePermission('finance.receivables:view')
   @Get('dashboard/receivables')
   receivables(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -188,6 +199,7 @@ export class ErpController {
     return this.dashboard.listReceivables(query);
   }
 
+  @RequirePermission('finance.receivables:view')
   @Get('dashboard/payables')
   payables(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -195,11 +207,13 @@ export class ErpController {
     return this.dashboard.listPayables(query);
   }
 
+  @RequirePermission('system.users:view', 'system.approval-rules:view', 'system.permissions:view')
   @Get('dashboard/recent-activity')
   recentActivity() {
     return this.dashboard.getRecentActivity();
   }
 
+  @RequirePermission('stock.flow:view')
   @Get('dashboard/movements')
   movements(
     @Query(new ZodValidationPipe(MovementListQuerySchema)) query: MovementListQuery,
@@ -218,6 +232,7 @@ export class ErpController {
     return this.iam.currentUser(authorization);
   }
 
+  @RequirePermission('finance.customers:view')
   @Get('customers')
   async customers(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -225,11 +240,13 @@ export class ErpController {
     return this.customer.listCustomers(query);
   }
 
+  @RequirePermission('finance.customers:view')
   @Get('customers/:id')
   async getCustomer(@Param('id') id: string) {
     return this.customer.findCustomer(id);
   }
 
+  @RequirePermission('finance.customers:edit')
   @Post('customers')
   createCustomer(
     @Body(new ZodValidationPipe(CreateCustomerRequestSchema)) body: CreateCustomerRequest,
@@ -238,6 +255,7 @@ export class ErpController {
   }
 
   /** 客户编辑/停用：编码不可改，其余字段按需合并 */
+  @RequirePermission('finance.customers:edit')
   @Patch('customers/:id')
   updateCustomer(
     @Param('id') id: string,
@@ -247,6 +265,7 @@ export class ErpController {
   }
 
   /** 客户充值：加预存款余额并记流水 */
+  @RequirePermission('finance.customers:edit')
   @Post('customers/:id/topup')
   topupCustomer(
     @Param('id') id: string,
@@ -256,6 +275,7 @@ export class ErpController {
   }
 
   /** 客户余额流水：按创建时间倒序 */
+  @RequirePermission('finance.customers:view')
   @Get('customers/:id/balance-txs')
   balanceTransactions(
     @Param('id') id: string,
@@ -265,6 +285,7 @@ export class ErpController {
   }
 
   /** 客户跟进列表：按创建时间倒序 */
+  @RequirePermission('finance.customers:view')
   @Get('customers/:id/followups')
   followups(
     @Param('id') id: string,
@@ -274,6 +295,7 @@ export class ErpController {
   }
 
   /** 新建跟进记录 */
+  @RequirePermission('finance.customers:edit')
   @Post('customers/:id/followups')
   createFollowup(
     @Param('id') id: string,
@@ -283,6 +305,7 @@ export class ErpController {
   }
 
   /** 改跟进记录（内容/下次跟进时间/完成标记） */
+  @RequirePermission('finance.customers:edit')
   @Patch('customers/followups/:id')
   updateFollowup(
     @Param('id') id: string,
@@ -292,12 +315,14 @@ export class ErpController {
   }
 
   /** 等级规则列表：按门槛升序（顶级路径，避免与 customers/:id 冲突） */
+  @RequirePermission('finance.customers:view')
   @Get('customer-level-rules')
   levelRules() {
     return this.customer.listLevelRules();
   }
 
   /** 改等级门槛：只改门槛金额，不批量重评现有客户（下次订单事件时生效） */
+  @RequirePermission('finance.customers:edit')
   @Patch('customer-level-rules/:level')
   updateLevelRule(
     @Param('level') level: string,
@@ -306,6 +331,7 @@ export class ErpController {
     return this.customer.updateLevelRule(level, body);
   }
 
+  @RequirePermission('purchase.suppliers:view')
   @Get('purchase/suppliers')
   async suppliers(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -313,6 +339,7 @@ export class ErpController {
     return this.db.listSuppliers(query);
   }
 
+  @RequirePermission('purchase.suppliers:edit')
   @Post('purchase/suppliers')
   async createSupplier(
     @Body(new ZodValidationPipe(CreateSupplierRequestSchema)) body: CreateSupplierRequest,
@@ -332,6 +359,7 @@ export class ErpController {
   }
 
   /** 供应商编辑/停用：saveSupplier 本来就是 upsert，直接合并后保存 */
+  @RequirePermission('purchase.suppliers:edit')
   @Patch('purchase/suppliers/:id')
   async updateSupplier(
     @Param('id') id: string,
@@ -351,6 +379,7 @@ export class ErpController {
     return merged;
   }
 
+  @RequirePermission('purchase.orders:view')
   @Get('purchase/orders')
   async purchaseOrders(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -358,6 +387,7 @@ export class ErpController {
     return this.purchase.listPurchaseOrders(query);
   }
 
+  @RequirePermission('purchase.orders:edit')
   @Post('purchase/orders')
   createPurchaseOrder(
     @Body(new ZodValidationPipe(CreatePurchaseOrderRequestSchema)) body: CreatePurchaseOrderRequest,
@@ -365,11 +395,13 @@ export class ErpController {
     return this.purchase.createPurchaseOrder(body);
   }
 
+  @RequirePermission('purchase.orders:edit')
   @Post('purchase/orders/:id/submit')
   submitPurchaseOrder(@Param('id') id: string) {
     return this.purchase.submitPurchaseOrder(id);
   }
 
+  @RequirePermission('purchase.orders:edit')
   @Post('purchase/orders/:id/approve')
   approvePurchaseOrder(
     @Param('id') id: string,
@@ -378,6 +410,7 @@ export class ErpController {
     return this.purchase.approvePurchaseOrder(id, req.user?.roles ?? []);
   }
 
+  @RequirePermission('purchase.orders:edit')
   @Post('purchase/orders/:id/reject')
   rejectPurchaseOrder(
     @Param('id') id: string,
@@ -386,6 +419,7 @@ export class ErpController {
     return this.purchase.rejectPurchaseOrder(id, body.reason);
   }
 
+  @RequirePermission('purchase.orders:edit')
   @Post('purchase/orders/:id/receive')
   receivePurchaseOrder(
     @Param('id') id: string,
@@ -394,11 +428,13 @@ export class ErpController {
     return this.purchase.receivePurchaseOrder(id, body);
   }
 
+  @RequirePermission('purchase.orders:edit')
   @Post('purchase/orders/:id/cancel')
   cancelPurchaseOrder(@Param('id') id: string) {
     return this.purchase.cancelPurchaseOrder(id);
   }
 
+  @RequirePermission('purchase.receipts:view')
   @Get('purchase/receipts')
   purchaseReceipts(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -407,6 +443,7 @@ export class ErpController {
     return this.purchase.listReceipts(query, filter.purchaseOrderId);
   }
 
+  @RequirePermission('purchase.receipts:view')
   @Get('purchase/receipts/:id')
   async purchaseReceipt(@Param('id') id: string) {
     const receipt = await this.purchase.findReceipt(id);
@@ -414,6 +451,7 @@ export class ErpController {
     return receipt;
   }
 
+  @RequirePermission('system.users:view')
   @Get('iam/principals')
   async principals(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -421,6 +459,7 @@ export class ErpController {
     return this.iam.listPrincipals(query);
   }
 
+  @RequirePermission('system.users:edit')
   @Post('iam/principals')
   createPrincipal(
     @Body(new ZodValidationPipe(CreatePrincipalRequestSchema)) body: CreatePrincipalRequest,
@@ -429,6 +468,7 @@ export class ErpController {
   }
 
   /** 改用户：姓名 / 角色 / 密码按需改，用户名不可改 */
+  @RequirePermission('system.users:edit')
   @Patch('iam/principals/:id')
   updatePrincipal(
     @Param('id') id: string,
@@ -437,6 +477,38 @@ export class ErpController {
     return this.iam.updatePrincipal(id, body);
   }
 
+  /** 角色权限：仅 admin 可看；无库记录时返回代码默认并标 isDefault */
+  @RequirePermission('system.permissions:view')
+  @Get('iam/roles/:role/permissions')
+  rolePermissions(@Param('role') role: string) {
+    return this.permissions.getRolePermissions(this.parseRole(role));
+  }
+
+  /** 当前登录账号的生效权限：供前端菜单/按钮用；任意登录账号可调 */
+  @RequirePermission()
+  @Get('iam/me/permissions')
+  async myPermissions(@Headers('authorization') authorization?: string) {
+    const principal = await this.iam.currentUser(authorization);
+    return { permissions: await this.permissions.getMyPermissions(principal.roles) };
+  }
+
+  /** 改角色权限：全量替换；admin 不可改（恒为全部） */
+  @RequirePermission('system.permissions:edit')
+  @Put('iam/roles/:role/permissions')
+  updateRolePermissions(
+    @Param('role') role: string,
+    @Body(new ZodValidationPipe(UpdateRolePermissionsRequestSchema)) body: UpdateRolePermissionsRequest,
+  ) {
+    return this.permissions.saveRolePermissions(this.parseRole(role), body.permissions);
+  }
+
+  private parseRole(role: string) {
+    const parsed = RoleSchema.safeParse(role);
+    if (!parsed.success) throw new DomainError('INVALID_STATE', `无效的角色 ${role}`, 400);
+    return parsed.data;
+  }
+
+  @RequirePermission('product.list:view')
   @Get('products/spus')
   async spus(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -445,6 +517,7 @@ export class ErpController {
   }
 
   /** 新建 SPU：空库建不出第一个商品的死锁口子（前端在新建商品弹窗旁给入口） */
+  @RequirePermission('product.list:edit')
   @Post('products/spus')
   createSpu(
     @Body(new ZodValidationPipe(CreateSpuRequestSchema)) body: CreateSpuRequest,
@@ -452,6 +525,7 @@ export class ErpController {
     return this.product.createSpu(body);
   }
 
+  @RequirePermission('product.list:view')
   @Get('products/skus')
   async skus(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -459,6 +533,7 @@ export class ErpController {
     return this.db.listSkus(query);
   }
 
+  @RequirePermission('product.list:edit')
   @Post('products/skus')
   createSku(
     @Body(new ZodValidationPipe(CreateSkuRequestSchema)) body: CreateSkuRequest,
@@ -467,6 +542,7 @@ export class ErpController {
   }
 
   /** SKU 编辑/上下架：照抄供应商内联模式，找不到报 404 */
+  @RequirePermission('product.list:edit')
   @Patch('products/skus/:id')
   async updateSku(
     @Param('id') id: string,
@@ -486,6 +562,7 @@ export class ErpController {
     return merged;
   }
 
+  @RequirePermission('product.prices:view')
   @Get('products/prices')
   async prices(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -493,6 +570,7 @@ export class ErpController {
     return this.product.listPrices(query);
   }
 
+  @RequirePermission('product.prices:edit')
   @Post('products/prices')
   createPrice(
     @Body(new ZodValidationPipe(CreatePriceRequestSchema)) body: CreatePriceRequest,
@@ -501,6 +579,7 @@ export class ErpController {
   }
 
   /** 改价：只改金额与/或截止时间 */
+  @RequirePermission('product.prices:edit')
   @Patch('products/prices/:id')
   updatePrice(
     @Param('id') id: string,
@@ -509,11 +588,13 @@ export class ErpController {
     return this.product.updatePrice(id, body);
   }
 
+  @RequirePermission('product.categories:view')
   @Get('product/categories')
   async categoryTree() {
     return this.category.listTree();
   }
 
+  @RequirePermission('product.categories:edit')
   @Post('product/categories')
   createCategory(
     @Body(new ZodValidationPipe(CreateCategoryRequestSchema)) body: CreateCategoryRequest,
@@ -521,6 +602,7 @@ export class ErpController {
     return this.category.createCategory(body);
   }
 
+  @RequirePermission('product.categories:edit')
   @Patch('product/categories/:id')
   updateCategory(
     @Param('id') id: string,
@@ -529,12 +611,14 @@ export class ErpController {
     return this.category.updateCategory(id, body);
   }
 
+  @RequirePermission('product.categories:edit')
   @Delete('product/categories/:id')
   async deleteCategory(@Param('id') id: string) {
     await this.category.deleteCategory(id);
     return { deleted: true };
   }
 
+  @RequirePermission('product.prices:view')
   @Get('products/price-tiers')
   async priceTiers(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -543,6 +627,7 @@ export class ErpController {
     return this.priceTier.listPriceTiers(query, filter.skuId);
   }
 
+  @RequirePermission('product.prices:view')
   @Get('products/price-tiers/resolve')
   async resolvePrice(
     @Query(new ZodValidationPipe(ResolvePriceQuerySchema)) query: ResolvePriceQuery,
@@ -550,6 +635,7 @@ export class ErpController {
     return this.priceTier.resolvePrice(query.skuId, query.quantity, query.channelCode ?? 'DIRECT');
   }
 
+  @RequirePermission('product.prices:edit')
   @Post('products/price-tiers')
   createPriceTier(
     @Body(new ZodValidationPipe(CreatePriceTierRequestSchema)) body: CreatePriceTierRequest,
@@ -557,6 +643,7 @@ export class ErpController {
     return this.priceTier.createPriceTier(body);
   }
 
+  @RequirePermission('product.prices:edit')
   @Patch('products/price-tiers/:id')
   updatePriceTier(
     @Param('id') id: string,
@@ -565,12 +652,14 @@ export class ErpController {
     return this.priceTier.updatePriceTier(id, body);
   }
 
+  @RequirePermission('product.prices:edit')
   @Delete('products/price-tiers/:id')
   async deletePriceTier(@Param('id') id: string) {
     await this.priceTier.deletePriceTier(id);
     return { deleted: true };
   }
 
+  @RequirePermission('stock.warehouses:view')
   @Get('stock/warehouses')
   async warehouses(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -578,6 +667,7 @@ export class ErpController {
     return this.warehouse.listWarehouses(query);
   }
 
+  @RequirePermission('stock.warehouses:edit')
   @Post('stock/warehouses')
   createWarehouse(
     @Body(new ZodValidationPipe(CreateWarehouseRequestSchema)) body: CreateWarehouseRequest,
@@ -585,6 +675,7 @@ export class ErpController {
     return this.warehouse.createWarehouse(body);
   }
 
+  @RequirePermission('stock.warehouses:edit')
   @Patch('stock/warehouses/:id')
   updateWarehouse(
     @Param('id') id: string,
@@ -593,6 +684,7 @@ export class ErpController {
     return this.warehouse.updateWarehouse(id, body);
   }
 
+  @RequirePermission('stock.lots:view')
   @Get('inventory/lots')
   async lots(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -600,6 +692,7 @@ export class ErpController {
     return this.db.listLots(query);
   }
 
+  @RequirePermission('sales.orders:view')
   @Get('sales/orders')
   async orders(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -607,6 +700,7 @@ export class ErpController {
     return this.sales.listOrders(query);
   }
 
+  @RequirePermission('sales.orders:edit')
   @Post('sales/orders')
   async createOrder(
     @Body(new ZodValidationPipe(CreateOrderRequestSchema)) body: CreateOrderRequest,
@@ -616,21 +710,25 @@ export class ErpController {
     return order;
   }
 
+  @RequirePermission('sales.orders:edit')
   @Post('sales/orders/:id/pay')
   pay(@Param('id') id: string, @Body() body?: { useBalance?: boolean }) {
     return this.sales.payOrder(id, { useBalance: body?.useBalance === true });
   }
 
+  @RequirePermission('sales.orders:edit')
   @Post('sales/orders/:id/fulfill')
   fulfill(@Param('id') id: string) {
     return this.sales.fulfillOrder(id);
   }
 
+  @RequirePermission('sales.orders:edit')
   @Post('sales/orders/:id/confirm')
   confirm(@Param('id') id: string) {
     return this.sales.confirmOrder(id);
   }
 
+  @RequirePermission('sales.orders:edit')
   @Post('sales/orders/:id/cancel')
   async cancel(@Param('id') id: string) {
     const order = await this.sales.cancelOrder(id);
@@ -651,6 +749,7 @@ export class ErpController {
     }
   }
 
+  @RequirePermission('sales.rma:view')
   @Get('rmas')
   async rmas(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -658,11 +757,13 @@ export class ErpController {
     return this.rma.listRmas(query);
   }
 
+  @RequirePermission('sales.rma:view')
   @Get('rmas/:id')
   async getRma(@Param('id') id: string) {
     return this.rma.findRma(id);
   }
 
+  @RequirePermission('sales.rma:edit')
   @Post('rmas')
   createRma(
     @Body(new ZodValidationPipe(CreateRmaRequestSchema)) body: CreateRmaRequest,
@@ -670,11 +771,13 @@ export class ErpController {
     return this.rma.createRma(body);
   }
 
+  @RequirePermission('sales.rma:edit')
   @Post('rmas/:id/approve')
   approveRma(@Param('id') id: string) {
     return this.rma.approveRma(id);
   }
 
+  @RequirePermission('sales.rma:edit')
   @Post('rmas/:id/reject')
   rejectRma(
     @Param('id') id: string,
@@ -683,27 +786,32 @@ export class ErpController {
     return this.rma.rejectRma(id, body.reason);
   }
 
+  @RequirePermission('sales.rma:edit')
   @Post('rmas/:id/receive')
   receiveRma(@Param('id') id: string) {
     return this.rma.receiveRma(id);
   }
 
+  @RequirePermission('sales.rma:edit')
   @Post('rmas/:id/refund')
   refundRma(@Param('id') id: string) {
     return this.rma.refundRma(id);
   }
 
+  @RequirePermission('sales.rma:edit')
   @Post('rmas/:id/cancel')
   cancelRma(@Param('id') id: string) {
     return this.rma.cancelRma(id);
   }
 
   /** 审批流配置（第 8 批）：v1 只有采购单门槛一条规则 */
+  @RequirePermission('system.approval-rules:view')
   @Get('approval-rules')
   async approvalRules() {
     return this.approvalRule.listApprovalRules();
   }
 
+  @RequirePermission('system.approval-rules:edit')
   @Patch('approval-rules/:id')
   updateApprovalRule(
     @Param('id') id: string,
@@ -712,6 +820,7 @@ export class ErpController {
     return this.approvalRule.updateApprovalRule(id, body);
   }
 
+  @RequirePermission('system.approval-rules:edit')
   @Post('approval-rules')
   createApprovalRule(
     @Body(new ZodValidationPipe(CreateApprovalRuleRequestSchema)) body: CreateApprovalRuleRequest,
@@ -720,6 +829,7 @@ export class ErpController {
   }
 
   /** 换货单（第 8 批）：退一个 SKU、换入另一个 SKU */
+  @RequirePermission('sales.exchanges:view')
   @Get('sales/exchanges')
   async exchanges(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -727,11 +837,13 @@ export class ErpController {
     return this.exchange.listExchanges(query);
   }
 
+  @RequirePermission('sales.exchanges:view')
   @Get('sales/exchanges/:id')
   async getExchange(@Param('id') id: string) {
     return this.exchange.findExchange(id);
   }
 
+  @RequirePermission('sales.exchanges:edit')
   @Post('sales/exchanges')
   createExchange(
     @Body(new ZodValidationPipe(CreateExchangeRequestSchema)) body: CreateExchangeRequest,
@@ -739,11 +851,13 @@ export class ErpController {
     return this.exchange.createExchange(body);
   }
 
+  @RequirePermission('sales.exchanges:edit')
   @Post('sales/exchanges/:id/approve')
   approveExchange(@Param('id') id: string) {
     return this.exchange.approveExchange(id);
   }
 
+  @RequirePermission('sales.exchanges:edit')
   @Post('sales/exchanges/:id/reject')
   rejectExchange(
     @Param('id') id: string,
@@ -752,16 +866,19 @@ export class ErpController {
     return this.exchange.rejectExchange(id, body.reason);
   }
 
+  @RequirePermission('sales.exchanges:edit')
   @Post('sales/exchanges/:id/receive')
   receiveExchange(@Param('id') id: string) {
     return this.exchange.receiveExchange(id);
   }
 
+  @RequirePermission('sales.exchanges:edit')
   @Post('sales/exchanges/:id/exchange')
   completeExchange(@Param('id') id: string) {
     return this.exchange.completeExchange(id);
   }
 
+  @RequirePermission('sales.exchanges:edit')
   @Post('sales/exchanges/:id/cancel')
   cancelExchange(@Param('id') id: string) {
     return this.exchange.cancelExchange(id);
@@ -772,6 +889,7 @@ export class ErpController {
    * @nestjs/platform-express 的自带依赖）。无文件 400；单行坏不影响整批，
    * 汇总在返回体里（created / skipped / errors）。
    */
+  @RequirePermission('finance.customers:edit')
   @Post('import/customers')
   @UseInterceptors(FileInterceptor('file'))
   async importCustomers(@UploadedFile() file?: { buffer: Buffer }) {
@@ -779,6 +897,7 @@ export class ErpController {
     return this.importer.importCustomers(file.buffer);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('import/stocktake')
   @UseInterceptors(FileInterceptor('file'))
   async importStocktakes(@UploadedFile() file?: { buffer: Buffer }) {
@@ -786,6 +905,7 @@ export class ErpController {
     return this.importer.importStocktakes(file.buffer);
   }
 
+  @RequirePermission('product.list:edit')
   @Post('import/products')
   @UseInterceptors(FileInterceptor('file'))
   async importProducts(@UploadedFile() file?: { buffer: Buffer }) {
@@ -793,6 +913,7 @@ export class ErpController {
     return this.importer.importProducts(file.buffer);
   }
 
+  @RequirePermission('purchase.suppliers:edit')
   @Post('import/suppliers')
   @UseInterceptors(FileInterceptor('file'))
   async importSuppliers(@UploadedFile() file?: { buffer: Buffer }) {
@@ -800,6 +921,7 @@ export class ErpController {
     return this.importer.importSuppliers(file.buffer);
   }
 
+  @RequirePermission('sales.shipments:view')
   @Get('shipments')
   async shipments(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -807,11 +929,13 @@ export class ErpController {
     return this.shipment.listShipments(query);
   }
 
+  @RequirePermission('sales.shipments:view')
   @Get('shipments/:id')
   async getShipment(@Param('id') id: string) {
     return this.shipment.findShipment(id);
   }
 
+  @RequirePermission('sales.shipments:edit')
   @Post('shipments')
   createShipment(
     @Body(new ZodValidationPipe(CreateShipmentRequestSchema)) body: CreateShipmentRequest,
@@ -819,16 +943,19 @@ export class ErpController {
     return this.shipment.createShipment(body);
   }
 
+  @RequirePermission('sales.shipments:edit')
   @Post('shipments/:id/pick')
   pickShipment(@Param('id') id: string) {
     return this.shipment.pickShipment(id);
   }
 
+  @RequirePermission('sales.shipments:edit')
   @Post('shipments/:id/pack')
   packShipment(@Param('id') id: string) {
     return this.shipment.packShipment(id);
   }
 
+  @RequirePermission('sales.shipments:edit')
   @Post('shipments/:id/ship')
   shipShipment(
     @Param('id') id: string,
@@ -837,16 +964,19 @@ export class ErpController {
     return this.shipment.shipShipment(id, body);
   }
 
+  @RequirePermission('sales.shipments:edit')
   @Post('shipments/:id/deliver')
   deliverShipment(@Param('id') id: string) {
     return this.shipment.deliverShipment(id);
   }
 
+  @RequirePermission('sales.shipments:edit')
   @Post('shipments/:id/cancel')
   cancelShipment(@Param('id') id: string) {
     return this.shipment.cancelShipment(id);
   }
 
+  @RequirePermission('finance.invoices:view')
   @Get('invoices')
   async invoices(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -854,11 +984,13 @@ export class ErpController {
     return this.invoice.listInvoices(query);
   }
 
+  @RequirePermission('finance.invoices:view')
   @Get('invoices/:id')
   async getInvoice(@Param('id') id: string) {
     return this.invoice.findInvoice(id);
   }
 
+  @RequirePermission('finance.invoices:edit')
   @Post('invoices')
   createInvoice(
     @Body(new ZodValidationPipe(CreateInvoiceRequestSchema)) body: CreateInvoiceRequest,
@@ -866,21 +998,25 @@ export class ErpController {
     return this.invoice.createInvoice(body);
   }
 
+  @RequirePermission('finance.invoices:edit')
   @Post('invoices/:id/issue')
   issueInvoice(@Param('id') id: string) {
     return this.invoice.issueInvoice(id);
   }
 
+  @RequirePermission('finance.invoices:edit')
   @Post('invoices/:id/void')
   voidInvoice(@Param('id') id: string) {
     return this.invoice.voidInvoice(id);
   }
 
+  @RequirePermission('finance.invoices:edit')
   @Post('invoices/:id/cancel')
   cancelInvoice(@Param('id') id: string) {
     return this.invoice.cancelInvoice(id);
   }
 
+  @RequirePermission('stock.transfer:view')
   @Get('transfers')
   async transfers(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -888,11 +1024,13 @@ export class ErpController {
     return this.transfer.listTransfers(query);
   }
 
+  @RequirePermission('stock.transfer:view')
   @Get('transfers/:id')
   async getTransfer(@Param('id') id: string) {
     return this.transfer.findTransfer(id);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('transfers')
   createTransfer(
     @Body(new ZodValidationPipe(CreateTransferRequestSchema)) body: CreateTransferRequest,
@@ -900,16 +1038,19 @@ export class ErpController {
     return this.transfer.createTransfer(body);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('transfers/:id/submit')
   submitTransfer(@Param('id') id: string) {
     return this.transfer.submitTransfer(id);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('transfers/:id/approve')
   approveTransfer(@Param('id') id: string) {
     return this.transfer.approveTransfer(id);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('transfers/:id/reject')
   rejectTransfer(
     @Param('id') id: string,
@@ -918,16 +1059,19 @@ export class ErpController {
     return this.transfer.rejectTransfer(id, body.reason);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('transfers/:id/complete')
   completeTransfer(@Param('id') id: string) {
     return this.transfer.completeTransfer(id);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('transfers/:id/cancel')
   cancelTransfer(@Param('id') id: string) {
     return this.transfer.cancelTransfer(id);
   }
 
+  @RequirePermission('stock.transfer:view')
   @Get('stocktakes')
   async stocktakes(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
@@ -935,11 +1079,13 @@ export class ErpController {
     return this.stocktake.listStocktakes(query);
   }
 
+  @RequirePermission('stock.transfer:view')
   @Get('stocktakes/:id')
   async getStocktake(@Param('id') id: string) {
     return this.stocktake.findStocktake(id);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('stocktakes')
   createStocktake(
     @Body(new ZodValidationPipe(CreateStocktakeRequestSchema)) body: CreateStocktakeRequest,
@@ -947,17 +1093,20 @@ export class ErpController {
     return this.stocktake.createStocktake(body);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('stocktakes/:id/confirm')
   confirmStocktake(@Param('id') id: string) {
     return this.stocktake.confirmStocktake(id);
   }
 
+  @RequirePermission('stock.transfer:edit')
   @Post('stocktakes/:id/cancel')
   cancelStocktake(@Param('id') id: string) {
     return this.stocktake.cancelStocktake(id);
   }
 
   /** 操作审计日志列表：entity 精确过滤、action 子串过滤；只读，不记审计 */
+  @RequirePermission('system.audit:view')
   @Get('audit/events')
   async auditEvents(
     @Query(new ZodValidationPipe(AuditEventListQuerySchema)) query: AuditEventListQuery,

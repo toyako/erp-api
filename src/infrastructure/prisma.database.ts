@@ -27,6 +27,7 @@ import type {
   PurchaseOrderLine,
   Rma,
   Role,
+  RolePermission,
   SalesOrder,
   Shipment,
   ShipmentLine,
@@ -276,6 +277,26 @@ function toApprovalRule(row: {
     thresholdAmount: { amount: row.thresholdAmount, currency: row.thresholdCurrency },
     approverRole: row.approverRole as ApprovalRule['approverRole'],
     enabled: row.enabled,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function toRolePermission(row: {
+  id: string;
+  tenantId: string;
+  role: string;
+  permission: string;
+  granted: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}): RolePermission {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    role: row.role as RolePermission['role'],
+    permission: row.permission as RolePermission['permission'],
+    granted: row.granted,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -1315,6 +1336,31 @@ export class PrismaDatabase extends DatabasePort {
         updatedAt: new Date(rule.updatedAt),
       },
     });
+  }
+
+  /** 单租户演示：按 role 读写，与 listApprovalRules 不按租户过滤的口径一致 */
+  async listRolePermissions(role: Role) {
+    const rows = await this.client.rolePermission.findMany({ where: { role }, orderBy: { permission: 'asc' } });
+    return rows.map(toRolePermission);
+  }
+
+  async saveRolePermissions(role: Role, rows: RolePermission[]) {
+    await this.client.$transaction([
+      this.client.rolePermission.deleteMany({ where: { role } }),
+      ...rows.map((r) =>
+        this.client.rolePermission.create({
+          data: {
+            id: r.id,
+            tenantId: r.tenantId,
+            role: r.role,
+            permission: r.permission,
+            granted: r.granted,
+            createdAt: new Date(r.createdAt),
+            updatedAt: new Date(r.updatedAt),
+          },
+        }),
+      ),
+    ]);
   }
 
   async listExchanges(params: PageQueryParams) {
