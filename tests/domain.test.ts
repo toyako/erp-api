@@ -106,6 +106,43 @@ describe("SalesService", () => {
     await expect(service.cancelOrder(paid.id)).rejects.toBeInstanceOf(DomainError)
   })
 
+  it("同一 SKU 在两个仓都有批次时，建单占用与取消释放命中同一批次", async () => {
+    const { db, service } = makeService()
+    const sku = await firstSku(db)
+    const seedLot = (await db.listLots({ page: 1, pageSize: 20 })).items.find((lot) => lot.skuId === sku.id)!
+    // 补一个同批次号、不同库位的批次（与线上调拨后主仓/华东仓两批同款）；
+    // 按批次号、库位排序它在前，占用与释放都应落在这里。
+    const secondLot = {
+      ...seedLot,
+      id: "00000000-0000-4000-8000-000000000299",
+      location: "WH002",
+      availableQty: 10,
+      reservedQty: 0,
+      totalQty: 10,
+    }
+    await db.saveLot(secondLot)
+
+    const order = await service.createOrder({ lines: [{ skuId: sku.id, quantity: 2 }] })
+    const lotsAfterCreate = (await db.listLots({ page: 1, pageSize: 20 })).items.filter((lot) => lot.skuId === sku.id)
+    const firstAfterCreate = lotsAfterCreate.find((lot) => lot.id === secondLot.id)!
+    const otherAfterCreate = lotsAfterCreate.find((lot) => lot.id === seedLot.id)!
+    expect(firstAfterCreate.reservedQty).toBe(2)
+    expect(firstAfterCreate.availableQty).toBe(8)
+    expect(otherAfterCreate.reservedQty).toBe(seedLot.reservedQty)
+    expect(otherAfterCreate.availableQty).toBe(seedLot.availableQty)
+
+    expect((await service.cancelOrder(order.id)).status).toBe("cancelled")
+    const lotsAfterCancel = (await db.listLots({ page: 1, pageSize: 20 })).items.filter((lot) => lot.skuId === sku.id)
+    const firstAfterCancel = lotsAfterCancel.find((lot) => lot.id === secondLot.id)!
+    const otherAfterCancel = lotsAfterCancel.find((lot) => lot.id === seedLot.id)!
+    expect(firstAfterCancel.reservedQty).toBe(0)
+    expect(firstAfterCancel.availableQty).toBe(10)
+    expect(firstAfterCancel.totalQty).toBe(10)
+    expect(otherAfterCancel.reservedQty).toBe(seedLot.reservedQty)
+    expect(otherAfterCancel.availableQty).toBe(seedLot.availableQty)
+    expect(otherAfterCancel.totalQty).toBe(seedLot.totalQty)
+  })
+
   it("履约扣减占用库存与总量，可用量不变", async () => {
     const { db, service } = makeService()
     const sku = await firstSku(db)

@@ -99,6 +99,10 @@ export abstract class DatabasePort {
   abstract saveWarehouse(warehouse: Warehouse): Promise<void>;
   abstract listLots(params: PageQueryParams): Promise<Page<InventoryLot>>;
   abstract findLot(id: string): Promise<InventoryLot | null>;
+  /**
+   * 同一 SKU 有多个批次时按批次号、库位、id 固定排序取第一批。
+   * 建单占用、取消释放、履约扣减都走这里，必须命中同一批次。
+   */
   abstract findLotBySku(skuId: string): Promise<InventoryLot | null>;
   abstract saveLot(lot: InventoryLot): Promise<void>;
   abstract saveOrder(order: SalesOrder): Promise<void>;

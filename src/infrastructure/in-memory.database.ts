@@ -331,7 +331,14 @@ export class InMemoryDatabase extends DatabasePort {
     return found ? { ...found } : null;
   }
   async findLotBySku(skuId: string) {
-    const found = this.state.lots.find((l) => l.skuId === skuId);
+    // 与 Prisma 适配器同一口径：按批次号、库位、id 固定排序取第一批
+    //（不用数组顺序：建单占用与取消释放必须命中同一批次）。
+    // 比较用码位顺序，与 Postgres C 排序一致，不用 localeCompare。
+    const byLotOrder = (a: InventoryLot, b: InventoryLot) =>
+      a.batchCode < b.batchCode ? -1 : a.batchCode > b.batchCode ? 1
+        : a.location < b.location ? -1 : a.location > b.location ? 1
+          : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    const found = [...this.state.lots].filter((l) => l.skuId === skuId).sort(byLotOrder)[0];
     return found ? { ...found } : null;
   }
 

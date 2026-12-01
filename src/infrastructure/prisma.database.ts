@@ -873,8 +873,18 @@ export class PrismaDatabase extends DatabasePort {
     return row ? toLot(row) : null;
   }
 
+  /**
+   * 同一 SKU 有多个批次时按批次号、库位、id 固定排序取第一批。
+   * 建单占用、取消释放、履约扣减都走这里，必须命中同一批次，
+   * 否则取消会在另一个批次上白放一次、占用永远卡住（2026-11-30
+   * 主仓/华东仓两批同款：建单占了主仓，取消在华东仓放了 0 件）。
+   * 与 InMemory 适配器同一口径。
+   */
   async findLotBySku(skuId: string) {
-    const row = await this.client.inventoryLot.findFirst({ where: { skuId } });
+    const row = await this.client.inventoryLot.findFirst({
+      where: { skuId },
+      orderBy: [{ batchCode: 'asc' }, { location: 'asc' }, { id: 'asc' }],
+    });
     return row ? toLot(row) : null;
   }
 
