@@ -28,55 +28,61 @@ export class SalesService {
 
   /** 金额只由服务端按价格表计算，请求体不含任何金额字段；customerId 传了则校验客户存在 */
   async createOrder(input: CreateOrderRequest): Promise<SalesOrder> {
-    return this.db.runInTransaction(async (tx) => {
-      let customerId: string | undefined;
-      if (input.customerId) {
-        const customer = await tx.findCustomer(input.customerId);
-        if (!customer) throw new DomainError('NOT_FOUND', `客户 ${input.customerId} 不存在`, 404);
-        customerId = customer.id;
+    return this.db.runInTransaction((tx) => this.createOrderInTransaction(tx, input));
+  }
+
+  /**
+   * 建单事务核：客户校验、逐行定价、库存检查与占用、建单。
+   * 报价转单复用同一核，与报价置确认同处一个事务内（见 QuotationService.convertQuotation）。
+   */
+  async createOrderInTransaction(tx: DatabasePort, input: CreateOrderRequest): Promise<SalesOrder> {
+    let customerId: string | undefined;
+    if (input.customerId) {
+      const customer = await tx.findCustomer(input.customerId);
+      if (!customer) throw new DomainError('NOT_FOUND', `客户 ${input.customerId} 不存在`, 404);
+      customerId = customer.id;
+    }
+
+    const lines: OrderLine[] = [];
+    let total = zeroMoney();
+
+    for (const item of input.lines) {
+      const sku = await tx.findSku(item.skuId);
+      if (!sku) throw new DomainError('NOT_FOUND', `SKU ${item.skuId} 不存在`, 404);
+
+      /** 行价按量取档：先查阶梯价，无档回落 PriceList 现行价 */
+      const { price } = await resolveUnitPrice(tx, sku.id, item.quantity);
+
+      const lot = await tx.findLotBySku(sku.id);
+      if (!lot || lot.availableQty < item.quantity) {
+        throw new DomainError('INSUFFICIENT_STOCK', `SKU ${sku.id} 可用库存不足`, 409);
       }
 
-      const lines: OrderLine[] = [];
-      let total = zeroMoney();
+      lot.availableQty -= item.quantity;
+      lot.reservedQty += item.quantity;
+      await tx.saveLot(lot);
 
-      for (const item of input.lines) {
-        const sku = await tx.findSku(item.skuId);
-        if (!sku) throw new DomainError('NOT_FOUND', `SKU ${item.skuId} 不存在`, 404);
-
-        /** 行价按量取档：先查阶梯价，无档回落 PriceList 现行价 */
-        const { price } = await resolveUnitPrice(tx, sku.id, item.quantity);
-
-        const lot = await tx.findLotBySku(sku.id);
-        if (!lot || lot.availableQty < item.quantity) {
-          throw new DomainError('INSUFFICIENT_STOCK', `SKU ${sku.id} 可用库存不足`, 409);
-        }
-
-        lot.availableQty -= item.quantity;
-        lot.reservedQty += item.quantity;
-        await tx.saveLot(lot);
-
-        total = addMoney(total, multiplyMoney(price, item.quantity));
-        lines.push({
-          id: randomUUID(),
-          skuId: sku.id,
-          quantity: item.quantity,
-          unitPrice: price,
-        });
-      }
-
-      const order: SalesOrder = {
+      total = addMoney(total, multiplyMoney(price, item.quantity));
+      lines.push({
         id: randomUUID(),
-        tenantId: TENANT_ID,
-        orderNo: await nextDocNo('SO', (p) => tx.listOrders(p), (o) => o.orderNo),
-        ...(customerId ? { customerId } : {}),
-        status: 'draft',
-        lines,
-        total,
-        createdAt: new Date().toISOString(),
-      };
-      await tx.saveOrder(order);
-      return order;
-    });
+        skuId: sku.id,
+        quantity: item.quantity,
+        unitPrice: price,
+      });
+    }
+
+    const order: SalesOrder = {
+      id: randomUUID(),
+      tenantId: TENANT_ID,
+      orderNo: await nextDocNo('SO', (p) => tx.listOrders(p), (o) => o.orderNo),
+      ...(customerId ? { customerId } : {}),
+      status: 'draft',
+      lines,
+      total,
+      createdAt: new Date().toISOString(),
+    };
+    await tx.saveOrder(order);
+    return order;
   }
 
   /**

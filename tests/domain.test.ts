@@ -1,10 +1,12 @@
-import { ORDER_TRANSITIONS } from "@erp/contracts"
+import { ORDER_TRANSITIONS, QUOTATION_TRANSITIONS } from "@erp/contracts"
 import { describe, expect, it } from "vitest"
 import { addMoney, multiplyMoney, zeroMoney } from "../src/domain/money"
 import { canTransition } from "../src/domain/state-machine"
 import { findWarehouseByCodeOrName, lotBelongsToWarehouse, resolveDefaultLocationCode } from "../src/domain/warehouse-location"
 import { TENANT_ID } from "../src/application/sales.service"
 import { SalesService } from "../src/application/sales.service"
+import { QuotationService } from "../src/application/quotation.service"
+import { PriceTierService } from "../src/application/price-tier.service"
 import { DomainError } from "../src/domain/ports"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
 import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
@@ -14,10 +16,22 @@ function makeService() {
   return { db, service: new SalesService(db, new MockPaymentGateway()) }
 }
 
+function makeQuotationService() {
+  const db = new InMemoryDatabase()
+  const sales = new SalesService(db, new MockPaymentGateway())
+  return { db, sales, service: new QuotationService(db, sales), tiers: new PriceTierService(db) }
+}
+
 async function firstSku(db: InMemoryDatabase) {
   const sku = (await db.listSkus({ page: 1, pageSize: 20 })).items[0]
   if (!sku) throw new Error("演示数据缺少 SKU")
   return sku
+}
+
+async function lotFor(db: InMemoryDatabase, skuId: string) {
+  const lot = (await db.listLots({ page: 1, pageSize: 20 })).items.find((l) => l.skuId === skuId)
+  if (!lot) throw new Error("演示数据缺少批次")
+  return lot
 }
 
 describe("金额值对象", () => {
@@ -156,6 +170,169 @@ describe("SalesService", () => {
     expect(after.reservedQty).toBe(before.reservedQty)
     expect(after.availableQty).toBe(before.availableQty - 2)
     expect(after.totalQty).toBe(before.totalQty - 2)
+  })
+})
+
+describe("报价状态机", () => {
+  it("允许合法迁移，终态不可回退", () => {
+    expect(canTransition(QUOTATION_TRANSITIONS, "draft", "sent")).toBe(true)
+    expect(canTransition(QUOTATION_TRANSITIONS, "sent", "confirmed")).toBe(true)
+    expect(canTransition(QUOTATION_TRANSITIONS, "draft", "expired")).toBe(true)
+    expect(canTransition(QUOTATION_TRANSITIONS, "draft", "confirmed")).toBe(false)
+    expect(canTransition(QUOTATION_TRANSITIONS, "confirmed", "sent")).toBe(false)
+    expect(canTransition(QUOTATION_TRANSITIONS, "expired", "sent")).toBe(false)
+  })
+})
+
+describe("QuotationService", () => {
+  it("建报价不占库存；草稿→发送→确认→转订单成功，转单才占用库存", async () => {
+    const { db, service } = makeQuotationService()
+    const sku = await firstSku(db)
+    const before = await lotFor(db, sku.id)
+
+    const quotation = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 2 }] })
+    expect(quotation.status).toBe("draft")
+    expect(quotation.quotationNo).toMatch(/^QT-\d{8}-\d{4}$/)
+    expect(quotation.total.amount).toBe(39800)
+    expect(quotation.lines[0].unitPrice.amount).toBe(19900)
+    const afterCreate = await lotFor(db, sku.id)
+    expect(afterCreate.reservedQty).toBe(before.reservedQty)
+    expect(afterCreate.availableQty).toBe(before.availableQty)
+    expect(afterCreate.totalQty).toBe(before.totalQty)
+
+    expect((await service.sendQuotation(quotation.id)).status).toBe("sent")
+    const afterSend = await lotFor(db, sku.id)
+    expect(afterSend.reservedQty).toBe(before.reservedQty)
+    expect((await service.confirmQuotation(quotation.id)).status).toBe("confirmed")
+    const afterConfirm = await lotFor(db, sku.id)
+    expect(afterConfirm.reservedQty).toBe(before.reservedQty)
+
+    const order = await service.convertQuotation(quotation.id)
+    expect(order.status).toBe("draft")
+    expect(order.orderNo).toMatch(/^SO-\d{8}-\d{4}$/)
+    expect(order.total.amount).toBe(39800)
+    expect(order.lines).toHaveLength(1)
+    expect(order.lines[0].skuId).toBe(sku.id)
+    expect(order.lines[0].quantity).toBe(2)
+    const converted = await service.findQuotation(quotation.id)
+    expect(converted.status).toBe("confirmed")
+    expect(converted.convertedOrderId).toBe(order.id)
+    const afterConvert = await lotFor(db, sku.id)
+    expect(afterConvert.reservedQty).toBe(before.reservedQty + 2)
+    expect(afterConvert.availableQty).toBe(before.availableQty - 2)
+    expect(afterConvert.totalQty).toBe(before.totalQty)
+  })
+
+  it("重复转单被拒绝，报价与库存不动", async () => {
+    const { db, service } = makeQuotationService()
+    const sku = await firstSku(db)
+    const before = await lotFor(db, sku.id)
+    const quotation = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 2 }] })
+    await service.sendQuotation(quotation.id)
+    const order = await service.convertQuotation(quotation.id)
+
+    await expect(service.convertQuotation(quotation.id)).rejects.toMatchObject({
+      code: "INVALID_STATE",
+      status: 409,
+    })
+    const after = await service.findQuotation(quotation.id)
+    expect(after.status).toBe("confirmed")
+    expect(after.convertedOrderId).toBe(order.id)
+    const lotAfter = await lotFor(db, sku.id)
+    expect(lotAfter.reservedQty).toBe(before.reservedQty + 2)
+    expect(lotAfter.availableQty).toBe(before.availableQty - 2)
+  })
+
+  it("失效后不可转单、不可发送；草稿直接确认、已确认再发送均被拒绝", async () => {
+    const { db, service } = makeQuotationService()
+    const sku = await firstSku(db)
+
+    const expired = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    expect((await service.expireQuotation(expired.id)).status).toBe("expired")
+    await expect(service.sendQuotation(expired.id)).rejects.toBeInstanceOf(DomainError)
+    await expect(service.convertQuotation(expired.id)).rejects.toMatchObject({
+      code: "INVALID_STATE",
+      status: 409,
+    })
+
+    const draft = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    await expect(service.confirmQuotation(draft.id)).rejects.toBeInstanceOf(DomainError)
+    await expect(service.convertQuotation(draft.id)).rejects.toMatchObject({
+      code: "INVALID_STATE",
+      status: 409,
+    })
+
+    const confirmed = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    await service.sendQuotation(confirmed.id)
+    await service.confirmQuotation(confirmed.id)
+    await expect(service.sendQuotation(confirmed.id)).rejects.toBeInstanceOf(DomainError)
+    await expect(service.expireQuotation(confirmed.id)).rejects.toBeInstanceOf(DomainError)
+  })
+
+  it("建报价用阶梯价取价，无档回落现行价", async () => {
+    const { db, service, tiers } = makeQuotationService()
+    const sku = await firstSku(db)
+    await tiers.createPriceTier({ skuId: sku.id, minQty: 5, price: { amount: 17900, currency: "CNY" } })
+
+    const withTier = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 5 }] })
+    expect(withTier.lines[0].unitPrice.amount).toBe(17900)
+    expect(withTier.total.amount).toBe(89500)
+
+    const fallback = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    expect(fallback.lines[0].unitPrice.amount).toBe(19900)
+    expect(fallback.total.amount).toBe(19900)
+  })
+
+  it("仅草稿可改：改行重算价格；已发送不可改；客户与 SKU 不存在报 404", async () => {
+    const { db, service } = makeQuotationService()
+    const sku = await firstSku(db)
+    const quotation = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    const updated = await service.updateQuotation(quotation.id, {
+      lines: [{ skuId: sku.id, quantity: 3 }],
+    })
+    expect(updated.status).toBe("draft")
+    expect(updated.total.amount).toBe(59700)
+    expect(updated.quotationNo).toBe(quotation.quotationNo)
+
+    await service.sendQuotation(quotation.id)
+    await expect(
+      service.updateQuotation(quotation.id, { lines: [{ skuId: sku.id, quantity: 1 }] }),
+    ).rejects.toMatchObject({ code: "INVALID_STATE", status: 409 })
+
+    await expect(
+      service.createQuotation({
+        customerId: "00000000-0000-4000-8000-000000000099",
+        lines: [{ skuId: sku.id, quantity: 1 }],
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 })
+    await expect(
+      service.createQuotation({
+        lines: [{ skuId: "00000000-0000-4000-8000-000000000099", quantity: 1 }],
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 })
+    await expect(service.findQuotation("00000000-0000-4000-8000-000000000099")).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+    })
+  })
+
+  it("转单库存不足时报价不动（事务回滚）", async () => {
+    const { db, service } = makeQuotationService()
+    const sku = await firstSku(db)
+    const before = await lotFor(db, sku.id)
+    const quotation = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 99999 }] })
+    await service.sendQuotation(quotation.id)
+
+    await expect(service.convertQuotation(quotation.id)).rejects.toMatchObject({
+      code: "INSUFFICIENT_STOCK",
+    })
+    const after = await service.findQuotation(quotation.id)
+    expect(after.status).toBe("sent")
+    expect(after.convertedOrderId).toBeUndefined()
+    const lotAfter = await lotFor(db, sku.id)
+    expect(lotAfter.reservedQty).toBe(before.reservedQty)
+    expect(lotAfter.availableQty).toBe(before.availableQty)
+    expect((await db.listOrders({ page: 1, pageSize: 20 })).total).toBe(0)
   })
 })
 

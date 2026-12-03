@@ -145,14 +145,39 @@ model SalesOrder {
 }
 
 model OrderLine {
-  id        String @id @default(uuid())
-  orderId   String @map("order_id")
-  skuId     String @map("sku_id")
-  quantity  Int
-  unitAmount Int   @map("unit_amount")
-  currency  String @db.Char(3)
+  id         String @id @default(uuid())
+  orderId    String @map("order_id")
+  skuId      String @map("sku_id")
+  quantity   Int
+  unitAmount Int    @map("unit_amount")
+  currency   String @db.Char(3)
   @@index([orderId])
   @@map("order_lines")
+}
+
+model Quotation {
+  id               String   @id @default(uuid())
+  tenantId         String   @map("tenant_id")
+  quotationNo      String   @unique @map("quotation_no")
+  customerId       String?  @map("customer_id")
+  status           String
+  convertedOrderId String?  @map("converted_order_id")
+  amount           Int
+  currency         String   @db.Char(3)
+  createdAt        DateTime @default(now()) @map("created_at")
+  @@index([tenantId, status])
+  @@map("quotations")
+}
+
+model QuotationLine {
+  id          String @id @default(uuid())
+  quotationId String @map("quotation_id")
+  skuId       String @map("sku_id")
+  quantity    Int
+  unitAmount  Int    @map("unit_amount")
+  currency    String @db.Char(3)
+  @@index([quotationId])
+  @@map("quotation_lines")
 }
 
 model PaymentRecord {

@@ -14,6 +14,7 @@ import {
   CreatePrincipalRequestSchema,
   CreatePriceTierRequestSchema,
   CreatePurchaseOrderRequestSchema,
+  CreateQuotationRequestSchema,
   CreateRmaRequestSchema,
   CreateShipmentRequestSchema,
   CreateSkuRequestSchema,
@@ -45,6 +46,7 @@ import {
   UpdateLevelRuleRequestSchema,
   UpdatePriceRequestSchema,
   UpdatePriceTierRequestSchema,
+  UpdateQuotationRequestSchema,
   UpdateWarehouseRequestSchema,
   UpdatePrincipalRequestSchema,
   UpdateRolePermissionsRequestSchema,
@@ -62,6 +64,7 @@ import {
   type CreatePrincipalRequest,
   type CreatePriceTierRequest,
   type CreatePurchaseOrderRequest,
+  type CreateQuotationRequest,
   type CreateRmaRequest,
   type CreateShipmentRequest,
   type CreateSkuRequest,
@@ -94,6 +97,7 @@ import {
   type UpdateLevelRuleRequest,
   type UpdatePriceRequest,
   type UpdatePriceTierRequest,
+  type UpdateQuotationRequest,
   type UpdateWarehouseRequest,
   type UpdatePrincipalRequest,
   type UpdateRolePermissionsRequest,
@@ -102,6 +106,7 @@ import {
 } from '@erp/contracts';
 import { IamService } from '../../application/iam.service';
 import { PermissionService } from '../../application/permission.service';
+import { QuotationService } from '../../application/quotation.service';
 import { ApprovalRuleService } from '../../application/approval-rule.service';
 import { CategoryService } from '../../application/category.service';
 import { CustomerService } from '../../application/customer.service';
@@ -130,6 +135,7 @@ export class ErpController {
     private readonly iam: IamService,
     private readonly permissions: PermissionService,
     private readonly sales: SalesService,
+    private readonly quotations: QuotationService,
     private readonly purchase: PurchaseService,
     private readonly product: ProductService,
     private readonly category: CategoryService,
@@ -732,6 +738,64 @@ export class ErpController {
   @Post('sales/orders/:id/cancel')
   async cancel(@Param('id') id: string) {
     const order = await this.sales.cancelOrder(id);
+    await this.syncCustomerLevel(order.customerId);
+    return order;
+  }
+
+  /** 报价单：建报价不占库存；转单时复用销售订单建单逻辑 */
+  @RequirePermission('sales.quotations:view')
+  @Get('sales/quotations')
+  async listQuotations(
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    return this.quotations.listQuotations(query);
+  }
+
+  @RequirePermission('sales.quotations:view')
+  @Get('sales/quotations/:id')
+  async getQuotation(@Param('id') id: string) {
+    return this.quotations.findQuotation(id);
+  }
+
+  @RequirePermission('sales.quotations:edit')
+  @Post('sales/quotations')
+  createQuotation(
+    @Body(new ZodValidationPipe(CreateQuotationRequestSchema)) body: CreateQuotationRequest,
+  ) {
+    return this.quotations.createQuotation(body);
+  }
+
+  @RequirePermission('sales.quotations:edit')
+  @Put('sales/quotations/:id')
+  updateQuotation(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateQuotationRequestSchema)) body: UpdateQuotationRequest,
+  ) {
+    return this.quotations.updateQuotation(id, body);
+  }
+
+  @RequirePermission('sales.quotations:edit')
+  @Post('sales/quotations/:id/send')
+  sendQuotation(@Param('id') id: string) {
+    return this.quotations.sendQuotation(id);
+  }
+
+  @RequirePermission('sales.quotations:edit')
+  @Post('sales/quotations/:id/confirm')
+  confirmQuotation(@Param('id') id: string) {
+    return this.quotations.confirmQuotation(id);
+  }
+
+  @RequirePermission('sales.quotations:edit')
+  @Post('sales/quotations/:id/expire')
+  expireQuotation(@Param('id') id: string) {
+    return this.quotations.expireQuotation(id);
+  }
+
+  @RequirePermission('sales.quotations:edit')
+  @Post('sales/quotations/:id/convert')
+  async convertQuotation(@Param('id') id: string) {
+    const order = await this.quotations.convertQuotation(id);
     await this.syncCustomerLevel(order.customerId);
     return order;
   }

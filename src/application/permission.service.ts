@@ -88,7 +88,7 @@ export class PermissionService {
   }
 
   /**
-   * 全量替换某角色的授权：48 个 key 一行一写（granted 布尔），之后该角色以 DB 为准。
+   * 全量替换某角色的授权：50 个 key 一行一写（granted 布尔），之后该角色以 DB 为准。
    * admin 不可改——管理员恒为全部，改了会与守卫的 admin 全放行冲突。
    */
   async saveRolePermissions(

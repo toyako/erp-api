@@ -21,6 +21,7 @@ import type {
   PriceTierListQuery,
   Principal,
   PurchaseOrder,
+  Quotation,
   Rma,
   Role,
   RolePermission,
@@ -108,6 +109,10 @@ export abstract class DatabasePort {
   abstract saveOrder(order: SalesOrder): Promise<void>;
   abstract listOrders(params: PageQueryParams): Promise<Page<SalesOrder>>;
   abstract findOrder(id: string): Promise<SalesOrder | null>;
+  /** 报价单：报价不占库存、不产生应收；转单时复用销售订单建单逻辑 */
+  abstract saveQuotation(quotation: Quotation): Promise<void>;
+  abstract listQuotations(params: PageQueryParams): Promise<Page<Quotation>>;
+  abstract findQuotation(id: string): Promise<Quotation | null>;
   abstract listSuppliers(params: PageQueryParams): Promise<Page<Supplier>>;
   abstract findSupplier(id: string): Promise<Supplier | null>;
   abstract saveSupplier(supplier: Supplier): Promise<void>;

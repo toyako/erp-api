@@ -14,6 +14,7 @@ import { PriceTierService } from './application/price-tier.service';
 import { ProductService } from './application/product.service';
 import { PurchaseService } from './application/purchase.service';
 import { RmaService } from './application/rma.service';
+import { QuotationService } from './application/quotation.service';
 import { SalesService } from './application/sales.service';
 import { ShipmentService } from './application/shipment.service';
 import { StocktakeService } from './application/stocktake.service';
@@ -41,6 +42,7 @@ function createDatabase(): DatabasePort {
     IamService,
     PermissionService,
     SalesService,
+    QuotationService,
     PurchaseService,
     ProductService,
     CategoryService,

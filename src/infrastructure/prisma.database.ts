@@ -25,6 +25,8 @@ import type {
   Principal,
   PurchaseOrder,
   PurchaseOrderLine,
+  Quotation,
+  QuotationLine,
   Rma,
   Role,
   RolePermission,
@@ -42,6 +44,27 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { DatabasePort, type Page } from '../domain/ports';
 
 type Client = PrismaClient | Prisma.TransactionClient;
+
+/** Prisma 客户端未生成（stub）时行记录无类型：报价行记录形状显式标注，免得落到 unknown */
+type QuotationRow = {
+  id: string;
+  tenantId: string;
+  quotationNo: string;
+  customerId: string | null;
+  status: string;
+  convertedOrderId: string | null;
+  amount: number;
+  currency: string;
+  createdAt: Date;
+};
+
+type QuotationLineRow = {
+  id: string;
+  skuId: string;
+  quantity: number;
+  unitAmount: number;
+  currency: string;
+};
 
 function toPrincipal(row: {
   id: string;
@@ -943,6 +966,41 @@ export class PrismaDatabase extends DatabasePort {
     });
   }
 
+  async saveQuotation(quotation: Quotation) {
+    await this.client.quotation.upsert({
+      where: { id: quotation.id },
+      create: {
+        id: quotation.id,
+        tenantId: quotation.tenantId,
+        quotationNo: quotation.quotationNo,
+        customerId: quotation.customerId ?? null,
+        status: quotation.status,
+        convertedOrderId: quotation.convertedOrderId ?? null,
+        amount: quotation.total.amount,
+        currency: quotation.total.currency,
+        createdAt: new Date(quotation.createdAt),
+      },
+      update: {
+        status: quotation.status,
+        amount: quotation.total.amount,
+        customerId: quotation.customerId ?? null,
+        convertedOrderId: quotation.convertedOrderId ?? null,
+      },
+    });
+    // schema 未定义反向关系字段，行项单独写入（照抄 saveOrder 的做法）
+    await this.client.quotationLine.deleteMany({ where: { quotationId: quotation.id } });
+    await this.client.quotationLine.createMany({
+      data: quotation.lines.map((line) => ({
+        id: line.id,
+        quotationId: quotation.id,
+        skuId: line.skuId,
+        quantity: line.quantity,
+        unitAmount: line.unitPrice.amount,
+        currency: line.unitPrice.currency,
+      })),
+    });
+  }
+
   async listSuppliers(params: PageQueryParams) {
     const [rows, total] = await Promise.all([
       this.client.supplier.findMany({ orderBy: { createdAt: 'asc' }, ...pageArgs(params) }),
@@ -1115,6 +1173,14 @@ export class PrismaDatabase extends DatabasePort {
       this.client.salesOrder.count(),
     ]);
     return toPage(await Promise.all(rows.map((row) => this.hydrate(row))), total, params);
+  }
+
+  async listQuotations(params: PageQueryParams) {
+    const [rows, total]: [QuotationRow[], number] = await Promise.all([
+      this.client.quotation.findMany({ orderBy: { createdAt: 'desc' }, ...pageArgs(params) }),
+      this.client.quotation.count(),
+    ]);
+    return toPage(await Promise.all(rows.map((row) => this.hydrateQuotation(row))), total, params);
   }
 
   async listRmas(params: PageQueryParams) {
@@ -1550,6 +1616,11 @@ export class PrismaDatabase extends DatabasePort {
     return row ? this.hydrate(row) : null;
   }
 
+  async findQuotation(id: string) {
+    const row = await this.client.quotation.findUnique({ where: { id } });
+    return row ? this.hydrateQuotation(row) : null;
+  }
+
   /** 用交互式事务保证「占库存 + 建订单」原子性；回调拿到事务内句柄 */
   async runInTransaction<T>(fn: (tx: DatabasePort) => Promise<T>): Promise<T> {
     if (!('$transaction' in this.client)) return fn(this);
@@ -1585,6 +1656,28 @@ export class PrismaDatabase extends DatabasePort {
         }),
       ),
       total: { amount: row.amount, currency: row.currency },
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  private async hydrateQuotation(row: QuotationRow): Promise<Quotation> {
+    const lines: QuotationLineRow[] = await this.client.quotationLine.findMany({ where: { quotationId: row.id } });
+    return {
+      id: row.id,
+      tenantId: row.tenantId,
+      quotationNo: row.quotationNo,
+      ...(row.customerId ? { customerId: row.customerId } : {}),
+      status: row.status as Quotation['status'],
+      lines: lines.map(
+        (line): QuotationLine => ({
+          id: line.id,
+          skuId: line.skuId,
+          quantity: line.quantity,
+          unitPrice: { amount: line.unitAmount, currency: line.currency },
+        }),
+      ),
+      total: { amount: row.amount, currency: row.currency },
+      ...(row.convertedOrderId ? { convertedOrderId: row.convertedOrderId } : {}),
       createdAt: row.createdAt.toISOString(),
     };
   }

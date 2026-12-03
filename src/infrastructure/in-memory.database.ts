@@ -22,6 +22,7 @@ import type {
   PriceTierListQuery,
   Principal,
   PurchaseOrder,
+  Quotation,
   Rma,
   Role,
   RolePermission,
@@ -49,6 +50,7 @@ interface State {
   warehouses: Warehouse[];
   lots: InventoryLot[];
   orders: SalesOrder[];
+  quotations: Quotation[];
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
   receipts: GoodsReceipt[];
@@ -140,6 +142,7 @@ function seed(): State {
     warehouses,
     lots,
     orders: [],
+    quotations: [],
     suppliers: [],
     purchaseOrders: [],
     receipts: [],
@@ -380,6 +383,19 @@ export class InMemoryDatabase extends DatabasePort {
   async listOrders(params: PageQueryParams) { return pageOf(this.state.orders.map((o) => ({ ...o })), params); }
   async findOrder(id: string) {
     const found = this.state.orders.find((o) => o.id === id);
+    return found ? { ...found } : null;
+  }
+
+  async saveQuotation(quotation: Quotation) {
+    const i = this.state.quotations.findIndex((q) => q.id === quotation.id);
+    const copy = { ...quotation };
+    if (i >= 0) this.state.quotations[i] = copy;
+    else this.state.quotations.push(copy);
+  }
+
+  async listQuotations(params: PageQueryParams) { return pageOf(this.state.quotations.map((q) => ({ ...q })), params); }
+  async findQuotation(id: string) {
+    const found = this.state.quotations.find((q) => q.id === id);
     return found ? { ...found } : null;
   }
 
