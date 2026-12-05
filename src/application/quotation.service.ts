@@ -9,7 +9,7 @@ import type {
   SalesOrder,
   UpdateQuotationRequest,
 } from '@erp/contracts';
-import { DatabasePort, DomainError } from '../domain/ports';
+import { DatabasePort, DomainError, Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
 import { resolveUnitPrice } from '../domain/pricing';
 import { assertQuotationTransition } from '../domain/quotation-state';
@@ -22,12 +22,27 @@ export class QuotationService {
     private readonly sales: SalesService,
   ) {}
 
-  listQuotations(params: PageQueryParams) {
-    return this.db.listQuotations(params);
+  async listQuotations(params: PageQueryParams): Promise<Page<Quotation>> {
+    const page = await this.db.listQuotations(params);
+    return {
+      ...page,
+      items: await Promise.all(page.items.map((q) => this.withConvertedOrderNo(q))),
+    };
   }
 
   async findQuotation(id: string): Promise<Quotation> {
-    return this.requireQuotation(id);
+    return this.withConvertedOrderNo(await this.requireQuotation(id));
+  }
+
+  /**
+   * 读路径派生填充转单号：按 convertedOrderId 查订单取 orderNo，未转单时不填，
+   * 订单已被删时回退 null（详情页显示 ID 前 8 位兜底）。在 service 层做，
+   * Prisma 与 InMemory 双适配器都走这里，不用各改一份。
+   */
+  private async withConvertedOrderNo(quotation: Quotation): Promise<Quotation> {
+    if (!quotation.convertedOrderId) return quotation;
+    const order = await this.db.findOrder(quotation.convertedOrderId);
+    return { ...quotation, convertedOrderNo: order?.orderNo ?? null };
   }
 
   /**

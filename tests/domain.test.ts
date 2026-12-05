@@ -223,6 +223,21 @@ describe("QuotationService", () => {
     expect(afterConvert.totalQty).toBe(before.totalQty)
   })
 
+  it("已转报价的列表与详情带转单号，未转的不带", async () => {
+    const { db, service } = makeQuotationService()
+    const sku = await firstSku(db)
+    const plain = await service.createQuotation({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    const listedBefore = await service.listQuotations({ page: 1, pageSize: 20 })
+    expect(listedBefore.items.find(q => q.id === plain.id)?.convertedOrderNo).toBeUndefined()
+    expect((await service.findQuotation(plain.id)).convertedOrderNo).toBeUndefined()
+
+    await service.sendQuotation(plain.id)
+    const order = await service.convertQuotation(plain.id)
+    const listed = await service.listQuotations({ page: 1, pageSize: 20 })
+    expect(listed.items.find(q => q.id === plain.id)?.convertedOrderNo).toBe(order.orderNo)
+    expect((await service.findQuotation(plain.id)).convertedOrderNo).toBe(order.orderNo)
+  })
+
   it("重复转单被拒绝，报价与库存不动", async () => {
     const { db, service } = makeQuotationService()
     const sku = await firstSku(db)
