@@ -1,11 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import type {
+  Allocation,
   FinanceSummary,
   MovementListQuery,
   MovementRow,
   OverviewSummary,
   PageQueryParams,
   PayableRow,
+  PurchaseOrder,
   PurchaseReport,
   RecentActivity,
   ReceivableRow,
@@ -17,6 +19,7 @@ import type {
   TodoListQuery,
 } from '@erp/contracts';
 import { DatabasePort, type Page } from '../domain/ports';
+import { netDue } from '../domain/finance';
 import { addDays, dateInTimezone, dayStartMsInTimezone, todayInTimezone } from '../domain/timezone';
 
 /**
@@ -59,9 +62,77 @@ function refundedAmountsByOrder(rmas: Rma[]): Map<string, number> {
   return map;
 }
 
-/** 净已收：已收款订单的已核销扣减该单已退款， floor 0 */
-function netSettled(order: SalesOrder, refundedByOrder: Map<string, number>): number {
-  return Math.max(0, order.total.amount - (refundedByOrder.get(order.id) ?? 0));
+/** 按被核销订单汇总核销额（只计指定方向：receipt → 销售订单，payment → 采购订单） */
+function allocatedByOrderMap(allocations: Allocation[], docType: Allocation['docType']): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const a of allocations) {
+    if (a.docType !== docType) continue;
+    map.set(a.orderId, (map.get(a.orderId) ?? 0) + a.amount.amount);
+  }
+  return map;
+}
+
+/** 应付行覆盖的采购单状态：草稿 / 已提交 / 已审核 / 部分入库 / 已入库（预付场景下已审核与部分入库也是应付） */
+const PAYABLE_PURCHASE_STATUSES: readonly PurchaseOrder['status'][] = [
+  'draft',
+  'submitted',
+  'approved',
+  'partially_received',
+  'received',
+];
+
+/**
+ * 单据化上线分界：2026-12-07 00:00（Asia/Shanghai）之前创建的单据属于无单据时代，
+ * 之后创建的单据必须走收付款单。桥接口径只认分界之前的旧单——否则“入库不再视为
+ * 已付”会被新单的无核销状态架空（新单入库无付款时 settled 必须为 0）。
+ * 任务原文只写了“无核销的旧单按旧口径”，未写新旧如何区分，此处按 createdAt 分界
+ * 实现（演示库 SO/PO-20261129-0001 创建于 2026-11-29，在分界之前）。
+ */
+const VOUCHER_CUTOVER_ISO = '2026-12-06T16:00:00.000Z'; // 2026-12-07 00:00 Asia/Shanghai
+
+/**
+ * 应收行金额：settled = 该单核销总额（上限净应收），unsettled = 净应收 − 已核销。
+ * 历史桥接（2026-12-07 之前无单据时代）：分界之前创建、且 paid / fulfilled、
+ * 且没有任何核销记录的订单是单据化之前已付款的旧单（如演示库 SO-20261129-0001），
+ * 按旧口径 settled = 净应收、unsettled = 0；新单只能走收款单推进 paid，
+ * 所以分界之后创建的 paid 订单无核销只可能是数据异常，不走桥接。
+ */
+function receivableAmounts(
+  order: SalesOrder,
+  refundedByOrder: Map<string, number>,
+  allocatedByOrder: Map<string, number>,
+): { settled: number; unsettled: number } {
+  const net = netDue(order.total.amount, refundedByOrder.get(order.id) ?? 0);
+  const allocated = allocatedByOrder.get(order.id);
+  if (
+    (order.status === 'paid' || order.status === 'fulfilled') &&
+    allocated === undefined &&
+    order.createdAt < VOUCHER_CUTOVER_ISO
+  ) {
+    return { settled: net, unsettled: 0 };
+  }
+  const settled = Math.min(allocated ?? 0, net);
+  return { settled, unsettled: net - settled };
+}
+
+/**
+ * 应付行金额：settled = 该单付款核销总额（上限订单总额），unsettled = 总额 − 已核销。
+ * 已入库不再视为已付：settled 只按付款核销算。
+ * 历史桥接（2026-12-07 之前无单据时代）：分界之前创建、且 received、
+ * 且没有任何核销记录的采购单是单据化之前已入库的旧单（如 PO-20261129-0001），
+ * 按旧口径 settled = 总额、unsettled = 0；分界之后创建的 received 采购单
+ * 无核销时 settled = 0（入库不再自动视为已付）。
+ */
+function payableAmounts(
+  order: PurchaseOrder,
+  allocatedByOrder: Map<string, number>,
+): { settled: number; unsettled: number } {
+  const allocated = allocatedByOrder.get(order.id);
+  if (order.status === 'received' && allocated === undefined && order.createdAt < VOUCHER_CUTOVER_ISO) {
+    return { settled: order.total.amount, unsettled: 0 };
+  }
+  const settled = Math.min(allocated ?? 0, order.total.amount);
+  return { settled, unsettled: order.total.amount - settled };
 }
 
 @Injectable()
@@ -84,7 +155,7 @@ export class DashboardService {
   }
 
   private async loadAll() {
-    const [orders, lots, skus, purchaseOrders, suppliers, rmas, transfers, stocktakes, shipments, invoices, followups, customers, exchanges] = await Promise.all([
+    const [orders, lots, skus, purchaseOrders, suppliers, rmas, transfers, stocktakes, shipments, invoices, followups, customers, exchanges, receiptVouchers, paymentVouchers, allocations] = await Promise.all([
       this.collectAll((p) => this.db.listOrders(p)),
       this.collectAll((p) => this.db.listLots(p)),
       this.collectAll((p) => this.db.listSkus(p)),
@@ -98,8 +169,11 @@ export class DashboardService {
       this.collectAll((p) => this.db.listFollowups(p)),
       this.collectAll((p) => this.db.listCustomers(p)),
       this.collectAll((p) => this.db.listExchanges(p)),
+      this.collectAll((p) => this.db.listReceiptVouchers(p)),
+      this.collectAll((p) => this.db.listPaymentVouchers(p)),
+      this.collectAll((p) => this.db.listAllocations(p)),
     ]);
-    return { orders, lots, skus, purchaseOrders, suppliers, rmas, transfers, stocktakes, shipments, invoices, followups, customers, exchanges };
+    return { orders, lots, skus, purchaseOrders, suppliers, rmas, transfers, stocktakes, shipments, invoices, followups, customers, exchanges, receiptVouchers, paymentVouchers, allocations };
   }
 
   async getOverview(): Promise<OverviewSummary> {
@@ -455,61 +529,88 @@ export class DashboardService {
     return paginate(filtered, query);
   }
 
+  /**
+   * 财务四数（收付款单据化后口径）：
+   * - receivable：已确认订单的未收部分之和（部分收款后只剩未收的部分，不再是全额）；
+   * - payable：草稿 / 已提交 / 已审核 / 部分入库 / 已入库采购单的未付部分之和；
+   * - receivedThisMonth：本月确认的收款单总额 − 本月已退款 RMA 的退款金额之和（按 RMA createdAt 所在月），floor 0；
+   * - paidThisMonth：本月确认的付款单总额。
+   * 月份一律按租户时区（Asia/Shanghai）自然日算，确认时间以单据 confirmedAt 为准。
+   */
   async getFinanceSummary(): Promise<FinanceSummary> {
-    const { orders, purchaseOrders, rmas } = await this.loadAll();
+    const { orders, purchaseOrders, rmas, receiptVouchers, paymentVouchers, allocations } = await this.loadAll();
     const ym = todayInTimezone().slice(0, 7);
     const refundedByOrder = refundedAmountsByOrder(rmas);
+    const receiptAllocated = allocatedByOrderMap(allocations, 'receipt');
+    const paymentAllocated = allocatedByOrderMap(allocations, 'payment');
     return {
       receivable: orders
         .filter((o) => o.status === 'confirmed')
-        .reduce((n, o) => n + o.total.amount, 0),
+        .reduce((n, o) => n + receivableAmounts(o, refundedByOrder, receiptAllocated).unsettled, 0),
       payable: purchaseOrders
-        .filter((o) => o.status === 'draft' || o.status === 'submitted')
-        .reduce((n, o) => n + o.total.amount, 0),
-      receivedThisMonth: orders
-        .filter((o) => (o.status === 'paid' || o.status === 'fulfilled') && dateInTimezone(o.createdAt).slice(0, 7) === ym)
-        .reduce((n, o) => n + netSettled(o, refundedByOrder), 0),
-      paidThisMonth: purchaseOrders
-        .filter((o) => o.status === 'received' && dateInTimezone(o.createdAt).slice(0, 7) === ym)
-        .reduce((n, o) => n + o.total.amount, 0),
+        .filter((o) => PAYABLE_PURCHASE_STATUSES.includes(o.status))
+        .reduce((n, o) => n + payableAmounts(o, paymentAllocated).unsettled, 0),
+      receivedThisMonth: Math.max(
+        0,
+        receiptVouchers
+          .filter((v) => v.status === 'confirmed' && v.confirmedAt && dateInTimezone(v.confirmedAt).slice(0, 7) === ym)
+          .reduce((n, v) => n + v.amount.amount, 0)
+        - rmas
+          .filter((r) => r.status === 'refunded' && dateInTimezone(r.createdAt).slice(0, 7) === ym)
+          .reduce((n, r) => n + r.refundAmount.amount, 0),
+      ),
+      paidThisMonth: paymentVouchers
+        .filter((v) => v.status === 'confirmed' && v.confirmedAt && dateInTimezone(v.confirmedAt).slice(0, 7) === ym)
+        .reduce((n, v) => n + v.amount.amount, 0),
     };
   }
 
   async listReceivables(params: PageQueryParams): Promise<Page<ReceivableRow>> {
-    const { orders, rmas } = await this.loadAll();
+    const { orders, rmas, allocations } = await this.loadAll();
     const refundedByOrder = refundedAmountsByOrder(rmas);
+    const allocatedByOrder = allocatedByOrderMap(allocations, 'receipt');
     const rows = orders
       .filter((o) => o.status === 'confirmed' || o.status === 'paid' || o.status === 'fulfilled')
-      .map((o) => ({
-        id: o.id,
-        orderNo: o.orderNo,
-        status: o.status,
-        amount: o.total.amount,
-        currency: o.total.currency,
-        settled: o.status === 'confirmed' ? 0 : netSettled(o, refundedByOrder),
-        unsettled: o.status === 'confirmed' ? o.total.amount : 0,
-        refunded: refundedByOrder.get(o.id) ?? 0,
-        createdAt: o.createdAt,
-      }))
+      .map((o) => {
+        const { settled, unsettled } = receivableAmounts(o, refundedByOrder, allocatedByOrder);
+        return {
+          id: o.id,
+          orderNo: o.orderNo,
+          status: o.status,
+          amount: o.total.amount,
+          currency: o.total.currency,
+          settled,
+          unsettled,
+          refunded: refundedByOrder.get(o.id) ?? 0,
+          createdAt: o.createdAt,
+        };
+      })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return paginate(rows, params);
   }
 
-  /** 应付明细：与 listReceivables 镜像；草稿/已提交未付，已入库视为已付 */
+  /**
+   * 应付明细：行 = 草稿 / 已提交 / 已审核 / 部分入库 / 已入库的采购订单；
+   * settled 只按付款核销算——已入库不再视为已付（无核销的已入库旧单走桥接口径，见 payableAmounts）。
+   */
   async listPayables(params: PageQueryParams): Promise<Page<PayableRow>> {
-    const { purchaseOrders } = await this.loadAll();
+    const { purchaseOrders, allocations } = await this.loadAll();
+    const allocatedByOrder = allocatedByOrderMap(allocations, 'payment');
     const rows = purchaseOrders
-      .filter((o) => o.status === 'draft' || o.status === 'submitted' || o.status === 'received')
-      .map((o) => ({
-        id: o.id,
-        orderNo: o.orderNo,
-        status: o.status,
-        amount: o.total.amount,
-        currency: o.total.currency,
-        settled: o.status === 'received' ? o.total.amount : 0,
-        unsettled: o.status === 'received' ? 0 : o.total.amount,
-        createdAt: o.createdAt,
-      }))
+      .filter((o) => PAYABLE_PURCHASE_STATUSES.includes(o.status))
+      .map((o) => {
+        const { settled, unsettled } = payableAmounts(o, allocatedByOrder);
+        return {
+          id: o.id,
+          orderNo: o.orderNo,
+          status: o.status,
+          amount: o.total.amount,
+          currency: o.total.currency,
+          settled,
+          unsettled,
+          createdAt: o.createdAt,
+        };
+      })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return paginate(rows, params);
   }

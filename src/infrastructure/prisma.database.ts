@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type {
+  Allocation,
   ApprovalRule,
   AuditEvent,
   AuditEventListQuery,
@@ -19,6 +20,7 @@ import type {
   LevelRule,
   OrderLine,
   PageQueryParams,
+  PaymentVoucher,
   PriceList,
   PriceTier,
   PriceTierListQuery,
@@ -27,6 +29,7 @@ import type {
   PurchaseOrderLine,
   Quotation,
   QuotationLine,
+  ReceiptVoucher,
   Rma,
   Role,
   RolePermission,
@@ -41,7 +44,7 @@ import type {
   Warehouse,
 } from '@erp/contracts';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { DatabasePort, type Page } from '../domain/ports';
+import { DatabasePort, type AllocationListQuery, type Page } from '../domain/ports';
 
 type Client = PrismaClient | Prisma.TransactionClient;
 
@@ -65,6 +68,92 @@ type QuotationLineRow = {
   unitAmount: number;
   currency: string;
 };
+
+/** Prisma 客户端未生成（stub）时行记录无类型：收付款三表记录形状显式标注，免得落到 unknown（照抄 QuotationRow 的做法） */
+type ReceiptVoucherRow = {
+  id: string;
+  tenantId: string;
+  receiptNo: string;
+  customerId: string | null;
+  orderId: string | null;
+  amount: number;
+  currency: string;
+  method: string;
+  status: string;
+  remark: string | null;
+  createdAt: Date;
+  confirmedAt: Date | null;
+};
+
+type PaymentVoucherRow = {
+  id: string;
+  tenantId: string;
+  paymentNo: string;
+  supplierId: string | null;
+  purchaseOrderId: string | null;
+  amount: number;
+  currency: string;
+  method: string;
+  status: string;
+  remark: string | null;
+  createdAt: Date;
+  confirmedAt: Date | null;
+};
+
+type AllocationRow = {
+  id: string;
+  tenantId: string;
+  docType: string;
+  docId: string;
+  orderId: string;
+  amount: number;
+  currency: string;
+  createdAt: Date;
+};
+
+function toReceiptVoucher(row: ReceiptVoucherRow): ReceiptVoucher {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    receiptNo: row.receiptNo,
+    customerId: row.customerId,
+    orderId: row.orderId,
+    amount: { amount: row.amount, currency: row.currency },
+    method: row.method as ReceiptVoucher['method'],
+    status: row.status as ReceiptVoucher['status'],
+    ...(row.remark !== null ? { remark: row.remark } : {}),
+    createdAt: row.createdAt.toISOString(),
+    confirmedAt: row.confirmedAt ? row.confirmedAt.toISOString() : null,
+  };
+}
+
+function toPaymentVoucher(row: PaymentVoucherRow): PaymentVoucher {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    paymentNo: row.paymentNo,
+    supplierId: row.supplierId,
+    purchaseOrderId: row.purchaseOrderId,
+    amount: { amount: row.amount, currency: row.currency },
+    method: row.method as PaymentVoucher['method'],
+    status: row.status as PaymentVoucher['status'],
+    ...(row.remark !== null ? { remark: row.remark } : {}),
+    createdAt: row.createdAt.toISOString(),
+    confirmedAt: row.confirmedAt ? row.confirmedAt.toISOString() : null,
+  };
+}
+
+function toAllocation(row: AllocationRow): Allocation {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    docType: row.docType as Allocation['docType'],
+    docId: row.docId,
+    orderId: row.orderId,
+    amount: { amount: row.amount, currency: row.currency },
+    createdAt: row.createdAt.toISOString(),
+  };
+}
 
 function toPrincipal(row: {
   id: string;
@@ -1312,6 +1401,114 @@ export class PrismaDatabase extends DatabasePort {
       },
       update: { status: invoice.status, issuedAt: invoice.issuedAt ? new Date(invoice.issuedAt) : null },
     });
+  }
+
+  async listReceiptVouchers(params: PageQueryParams) {
+    const [rows, total]: [ReceiptVoucherRow[], number] = await Promise.all([
+      this.client.receiptVoucher.findMany({ orderBy: { createdAt: 'desc' }, ...pageArgs(params) }),
+      this.client.receiptVoucher.count(),
+    ]);
+    return toPage(rows.map(toReceiptVoucher), total, params);
+  }
+
+  async findReceiptVoucher(id: string) {
+    const row = await this.client.receiptVoucher.findUnique({ where: { id } });
+    return row ? toReceiptVoucher(row) : null;
+  }
+
+  async saveReceiptVoucher(voucher: ReceiptVoucher) {
+    await this.client.receiptVoucher.upsert({
+      where: { id: voucher.id },
+      create: {
+        id: voucher.id,
+        tenantId: voucher.tenantId,
+        receiptNo: voucher.receiptNo,
+        customerId: voucher.customerId ?? null,
+        orderId: voucher.orderId ?? null,
+        amount: voucher.amount.amount,
+        currency: voucher.amount.currency,
+        method: voucher.method,
+        status: voucher.status,
+        remark: voucher.remark ?? null,
+        createdAt: new Date(voucher.createdAt),
+        confirmedAt: voucher.confirmedAt ? new Date(voucher.confirmedAt) : null,
+      },
+      update: {
+        status: voucher.status,
+        confirmedAt: voucher.confirmedAt ? new Date(voucher.confirmedAt) : null,
+      },
+    });
+  }
+
+  async listPaymentVouchers(params: PageQueryParams) {
+    const [rows, total]: [PaymentVoucherRow[], number] = await Promise.all([
+      this.client.paymentVoucher.findMany({ orderBy: { createdAt: 'desc' }, ...pageArgs(params) }),
+      this.client.paymentVoucher.count(),
+    ]);
+    return toPage(rows.map(toPaymentVoucher), total, params);
+  }
+
+  async findPaymentVoucher(id: string) {
+    const row = await this.client.paymentVoucher.findUnique({ where: { id } });
+    return row ? toPaymentVoucher(row) : null;
+  }
+
+  async savePaymentVoucher(voucher: PaymentVoucher) {
+    await this.client.paymentVoucher.upsert({
+      where: { id: voucher.id },
+      create: {
+        id: voucher.id,
+        tenantId: voucher.tenantId,
+        paymentNo: voucher.paymentNo,
+        supplierId: voucher.supplierId ?? null,
+        purchaseOrderId: voucher.purchaseOrderId ?? null,
+        amount: voucher.amount.amount,
+        currency: voucher.amount.currency,
+        method: voucher.method,
+        status: voucher.status,
+        remark: voucher.remark ?? null,
+        createdAt: new Date(voucher.createdAt),
+        confirmedAt: voucher.confirmedAt ? new Date(voucher.confirmedAt) : null,
+      },
+      update: {
+        status: voucher.status,
+        confirmedAt: voucher.confirmedAt ? new Date(voucher.confirmedAt) : null,
+      },
+    });
+  }
+
+  async listAllocations(params: PageQueryParams, query?: AllocationListQuery) {
+    const where = {
+      ...(query?.docId ? { docId: query.docId } : {}),
+      ...(query?.docType ? { docType: query.docType } : {}),
+      ...(query?.orderId ? { orderId: query.orderId } : {}),
+    };
+    const [rows, total]: [AllocationRow[], number] = await Promise.all([
+      this.client.allocation.findMany({ where, orderBy: { createdAt: query?.order ?? 'desc' }, ...pageArgs(params) }),
+      this.client.allocation.count({ where }),
+    ]);
+    return toPage(rows.map(toAllocation), total, params);
+  }
+
+  async saveAllocation(allocation: Allocation) {
+    await this.client.allocation.upsert({
+      where: { id: allocation.id },
+      create: {
+        id: allocation.id,
+        tenantId: allocation.tenantId,
+        docType: allocation.docType,
+        docId: allocation.docId,
+        orderId: allocation.orderId,
+        amount: allocation.amount.amount,
+        currency: allocation.amount.currency,
+        createdAt: new Date(allocation.createdAt),
+      },
+      update: {},
+    });
+  }
+
+  async deleteAllocation(id: string) {
+    await this.client.allocation.delete({ where: { id } });
   }
 
   async listTransfers(params: PageQueryParams) {

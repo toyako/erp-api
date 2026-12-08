@@ -10,11 +10,13 @@ import {
   CreateExchangeRequestSchema,
   CreateInvoiceRequestSchema,
   CreateOrderRequestSchema,
+  CreatePaymentVoucherRequestSchema,
   CreatePriceRequestSchema,
   CreatePrincipalRequestSchema,
   CreatePriceTierRequestSchema,
   CreatePurchaseOrderRequestSchema,
   CreateQuotationRequestSchema,
+  CreateReceiptVoucherRequestSchema,
   CreateRmaRequestSchema,
   CreateShipmentRequestSchema,
   CreateSkuRequestSchema,
@@ -44,9 +46,11 @@ import {
   UpdateCustomerFollowupRequestSchema,
   UpdateCustomerRequestSchema,
   UpdateLevelRuleRequestSchema,
+  UpdatePaymentVoucherRequestSchema,
   UpdatePriceRequestSchema,
   UpdatePriceTierRequestSchema,
   UpdateQuotationRequestSchema,
+  UpdateReceiptVoucherRequestSchema,
   UpdateWarehouseRequestSchema,
   UpdatePrincipalRequestSchema,
   UpdateRolePermissionsRequestSchema,
@@ -60,11 +64,13 @@ import {
   type CreateExchangeRequest,
   type CreateInvoiceRequest,
   type CreateOrderRequest,
+  type CreatePaymentVoucherRequest,
   type CreatePriceRequest,
   type CreatePrincipalRequest,
   type CreatePriceTierRequest,
   type CreatePurchaseOrderRequest,
   type CreateQuotationRequest,
+  type CreateReceiptVoucherRequest,
   type CreateRmaRequest,
   type CreateShipmentRequest,
   type CreateSkuRequest,
@@ -95,9 +101,11 @@ import {
   type UpdateCustomerFollowupRequest,
   type UpdateCustomerRequest,
   type UpdateLevelRuleRequest,
+  type UpdatePaymentVoucherRequest,
   type UpdatePriceRequest,
   type UpdatePriceTierRequest,
   type UpdateQuotationRequest,
+  type UpdateReceiptVoucherRequest,
   type UpdateWarehouseRequest,
   type UpdatePrincipalRequest,
   type UpdateRolePermissionsRequest,
@@ -119,6 +127,8 @@ import { RmaService } from '../../application/rma.service';
 import { SalesService, TENANT_ID } from '../../application/sales.service';
 import { ShipmentService } from '../../application/shipment.service';
 import { InvoiceService } from '../../application/invoice.service';
+import { PaymentVoucherService } from '../../application/payment-voucher.service';
+import { ReceiptVoucherService } from '../../application/receipt-voucher.service';
 import { ImportService } from '../../application/import.service';
 import { StocktakeService } from '../../application/stocktake.service';
 import { TransferService } from '../../application/transfer.service';
@@ -145,6 +155,8 @@ export class ErpController {
     private readonly rma: RmaService,
     private readonly shipment: ShipmentService,
     private readonly invoice: InvoiceService,
+    private readonly receipts: ReceiptVoucherService,
+    private readonly payments: PaymentVoucherService,
     private readonly transfer: TransferService,
     private readonly stocktake: StocktakeService,
     private readonly approvalRule: ApprovalRuleService,
@@ -211,6 +223,96 @@ export class ErpController {
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
   ) {
     return this.dashboard.listPayables(query);
+  }
+
+  /**
+   * 收款单：创建 / 列表 / 详情 / PATCH（确认 / 作废 / 核销共用一个 PATCH，
+   * 不再为 confirm / void / allocate 各建动作端点）。
+   */
+  @RequirePermission('finance.receipts:view')
+  @Get('finance/receipts')
+  async listReceiptVouchers(
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    return this.receipts.listReceiptVouchers(query);
+  }
+
+  @RequirePermission('finance.receipts:view')
+  @Get('finance/receipts/:id')
+  async getReceiptVoucher(@Param('id') id: string) {
+    return this.receipts.findReceiptVoucher(id);
+  }
+
+  /**
+   * 收款单核销记录明细（详情抽屉用）：GET 子资源，createdAt 升序——
+   * 先核销的在前，与既有列表的倒序习惯不同，抽屉按时间线看才顺。
+   */
+  @RequirePermission('finance.receipts:view')
+  @Get('finance/receipts/:id/allocations')
+  async listReceiptAllocations(
+    @Param('id') id: string,
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    return this.receipts.listAllocations(id, query);
+  }
+
+  @RequirePermission('finance.receipts:edit')
+  @Post('finance/receipts')
+  createReceiptVoucher(
+    @Body(new ZodValidationPipe(CreateReceiptVoucherRequestSchema)) body: CreateReceiptVoucherRequest,
+  ) {
+    return this.receipts.createReceiptVoucher(body);
+  }
+
+  @RequirePermission('finance.receipts:edit')
+  @Patch('finance/receipts/:id')
+  updateReceiptVoucher(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateReceiptVoucherRequestSchema)) body: UpdateReceiptVoucherRequest,
+  ) {
+    return this.receipts.updateReceiptVoucher(id, body);
+  }
+
+  /** 付款单：与收款单同款（method 只有 bank / cash，无余额方式） */
+  @RequirePermission('finance.payments:view')
+  @Get('finance/payments')
+  async listPaymentVouchers(
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    return this.payments.listPaymentVouchers(query);
+  }
+
+  @RequirePermission('finance.payments:view')
+  @Get('finance/payments/:id')
+  async getPaymentVoucher(@Param('id') id: string) {
+    return this.payments.findPaymentVoucher(id);
+  }
+
+  /** 付款单核销记录明细（详情抽屉用）：与收款单同款，createdAt 升序。 */
+  @RequirePermission('finance.payments:view')
+  @Get('finance/payments/:id/allocations')
+  async listPaymentAllocations(
+    @Param('id') id: string,
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    return this.payments.listAllocations(id, query);
+  }
+
+  @RequirePermission('finance.payments:edit')
+  @Post('finance/payments')
+  createPaymentVoucher(
+    @Body(new ZodValidationPipe(CreatePaymentVoucherRequestSchema)) body: CreatePaymentVoucherRequest,
+  ) {
+    return this.payments.createPaymentVoucher(body);
+  }
+
+  @RequirePermission('finance.payments:edit')
+  @Patch('finance/payments/:id')
+  updatePaymentVoucher(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdatePaymentVoucherRequestSchema)) body: UpdatePaymentVoucherRequest,
+  ) {
+    return this.payments.updatePaymentVoucher(id, body);
   }
 
   @RequirePermission('system.users:view', 'system.approval-rules:view', 'system.permissions:view')
@@ -714,12 +816,6 @@ export class ErpController {
     const order = await this.sales.createOrder(body);
     await this.syncCustomerLevel(order.customerId);
     return order;
-  }
-
-  @RequirePermission('sales.orders:edit')
-  @Post('sales/orders/:id/pay')
-  pay(@Param('id') id: string, @Body() body?: { useBalance?: boolean }) {
-    return this.sales.payOrder(id, { useBalance: body?.useBalance === true });
   }
 
   @RequirePermission('sales.orders:edit')

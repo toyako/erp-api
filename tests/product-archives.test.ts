@@ -4,7 +4,6 @@ import { PriceTierService } from '../src/application/price-tier.service';
 import { WarehouseService } from '../src/application/warehouse.service';
 import { SalesService } from '../src/application/sales.service';
 import { InMemoryDatabase } from '../src/infrastructure/in-memory.database';
-import { MockPaymentGateway } from '../src/infrastructure/mock-payment.gateway';
 
 const SKU1 = '00000000-0000-4000-8000-000000000101';
 const SKU2 = '00000000-0000-4000-8000-000000000102';
@@ -21,7 +20,7 @@ describe('第 6 批：商品与档案深化', () => {
     category = new CategoryService(db);
     tier = new PriceTierService(db);
     warehouse = new WarehouseService(db);
-    sales = new SalesService(db, new MockPaymentGateway());
+    sales = new SalesService(db);
   });
 
   it('分类树：种子为根“软件”下挂两个子分类', async () => {

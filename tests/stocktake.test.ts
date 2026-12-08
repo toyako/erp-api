@@ -3,13 +3,12 @@ import { SalesService } from "../src/application/sales.service"
 import { StocktakeService } from "../src/application/stocktake.service"
 import { DomainError } from "../src/domain/ports"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
-import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
 
 function makeServices() {
   const db = new InMemoryDatabase()
   return {
     db,
-    sales: new SalesService(db, new MockPaymentGateway()),
+    sales: new SalesService(db),
     stocktake: new StocktakeService(db),
   }
 }

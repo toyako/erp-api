@@ -6,19 +6,20 @@ import { findWarehouseByCodeOrName, lotBelongsToWarehouse, resolveDefaultLocatio
 import { TENANT_ID } from "../src/application/sales.service"
 import { SalesService } from "../src/application/sales.service"
 import { QuotationService } from "../src/application/quotation.service"
+import { ReceiptVoucherService } from "../src/application/receipt-voucher.service"
 import { PriceTierService } from "../src/application/price-tier.service"
 import { DomainError } from "../src/domain/ports"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
-import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
+import { payOrderInFull } from "./finance-helpers"
 
 function makeService() {
   const db = new InMemoryDatabase()
-  return { db, service: new SalesService(db, new MockPaymentGateway()) }
+  return { db, service: new SalesService(db) }
 }
 
 function makeQuotationService() {
   const db = new InMemoryDatabase()
-  const sales = new SalesService(db, new MockPaymentGateway())
+  const sales = new SalesService(db)
   return { db, sales, service: new QuotationService(db, sales), tiers: new PriceTierService(db) }
 }
 
@@ -90,16 +91,34 @@ describe("SalesService", () => {
     expect(after.availableQty).toBe(before.availableQty)
   })
 
-  it("收款与履约按状态机推进，终态拒绝重复收款", async () => {
+  it("收款与履约按状态机推进：草稿单收款只记钱不核销，确认后核销推 paid，终态拒绝再核销", async () => {
     const { db, service } = makeService()
     const sku = await firstSku(db)
     const order = await service.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    const receipts = new ReceiptVoucherService(db)
 
-    await expect(service.payOrder(order.id)).rejects.toBeInstanceOf(DomainError)
+    // 草稿单：收款单能确认记钱，但不自动核销、订单仍是草稿
+    const draftVoucher = await receipts.createReceiptVoucher({ orderId: order.id, amount: order.total, method: "bank" })
+    await receipts.updateReceiptVoucher(draftVoucher.id, { status: "confirmed" })
+    expect((await db.findOrder(order.id))?.status).toBe("draft")
+    expect((await receipts.findReceiptVoucher(draftVoucher.id)).allocatedAmount).toBeUndefined()
+
+    // 订单确认后，草稿期收的钱可核销到订单，满额推 paid
     await service.confirmOrder(order.id)
-    expect((await service.payOrder(order.id)).status).toBe("paid")
+    const allocated = await receipts.updateReceiptVoucher(draftVoucher.id, {
+      allocation: { orderId: order.id, amount: order.total },
+    })
+    expect(allocated.allocatedAmount).toEqual(order.total)
+    expect((await db.findOrder(order.id))?.status).toBe("paid")
     expect((await service.fulfillOrder(order.id)).status).toBe("fulfilled")
-    await expect(service.payOrder(order.id)).rejects.toBeInstanceOf(DomainError)
+
+    // 终态订单拒绝再核销（收款单本身仍可确认记钱，钱留在未核销余额里）
+    const late = await receipts.createReceiptVoucher({ orderId: order.id, amount: order.total, method: "bank" })
+    await receipts.updateReceiptVoucher(late.id, { status: "confirmed" })
+    await expect(
+      receipts.updateReceiptVoucher(late.id, { allocation: { orderId: order.id, amount: order.total } }),
+    ).rejects.toBeInstanceOf(DomainError)
+    expect((await db.findOrder(order.id))?.status).toBe("fulfilled")
   })
 
   it("取消释放占用库存回可用量，总量不变；已收款不可取消", async () => {
@@ -116,7 +135,7 @@ describe("SalesService", () => {
 
     const paid = await service.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
     await service.confirmOrder(paid.id)
-    await service.payOrder(paid.id)
+    await payOrderInFull(db, paid.id)
     await expect(service.cancelOrder(paid.id)).rejects.toBeInstanceOf(DomainError)
   })
 
@@ -164,7 +183,7 @@ describe("SalesService", () => {
 
     const order = await service.createOrder({ lines: [{ skuId: sku.id, quantity: 2 }] })
     await service.confirmOrder(order.id)
-    await service.payOrder(order.id)
+    await payOrderInFull(db, order.id)
     expect((await service.fulfillOrder(order.id)).status).toBe("fulfilled")
     const after = (await db.listLots({ page: 1, pageSize: 20 })).items.find((lot) => lot.skuId === sku.id)!
     expect(after.reservedQty).toBe(before.reservedQty)

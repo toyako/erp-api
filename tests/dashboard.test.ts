@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DashboardService } from "../src/application/dashboard.service"
+import { PaymentVoucherService } from "../src/application/payment-voucher.service"
 import { PurchaseService } from "../src/application/purchase.service"
 import { RmaService } from "../src/application/rma.service"
 import { SalesService, TENANT_ID } from "../src/application/sales.service"
 import { StocktakeService } from "../src/application/stocktake.service"
 import { TransferService } from "../src/application/transfer.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
-import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
+import { payOrderInFull } from "./finance-helpers"
 
 function makeDashboard() {
   const db = new InMemoryDatabase()
-  const sales = new SalesService(db, new MockPaymentGateway())
+  const sales = new SalesService(db)
   const purchase = new PurchaseService(db)
   return { db, sales, purchase, dashboard: new DashboardService(db) }
 }
@@ -33,14 +34,14 @@ async function seedOrders(sales: SalesService, db: InMemoryDatabase) {
   const b = await secondSku(db)
   const fulfilled = await sales.createOrder({ lines: [{ skuId: a.id, quantity: 2 }] })
   await sales.confirmOrder(fulfilled.id)
-  await sales.payOrder(fulfilled.id)
+  await payOrderInFull(db, fulfilled.id)
   await sales.fulfillOrder(fulfilled.id)
   const confirmed = await sales.createOrder({ lines: [{ skuId: b.id, quantity: 1 }] })
   await sales.confirmOrder(confirmed.id)
   const draft = await sales.createOrder({ lines: [{ skuId: a.id, quantity: 1 }] })
   const paid = await sales.createOrder({ lines: [{ skuId: b.id, quantity: 1 }] })
   await sales.confirmOrder(paid.id)
-  await sales.payOrder(paid.id)
+  await payOrderInFull(db, paid.id)
   const cancelled = await sales.createOrder({ lines: [{ skuId: a.id, quantity: 1 }] })
   await sales.cancelOrder(cancelled.id)
   return { fulfilled, confirmed, draft, paid, cancelled }
@@ -58,6 +59,10 @@ async function seedPurchaseOrders(purchase: PurchaseService, db: InMemoryDatabas
   await purchase.receivePurchaseOrder(receivedPo.id)
   const submittedPo = await purchase.createPurchaseOrder({ supplierId, lines: [{ skuId: a.id, quantity: 1 }] })
   await purchase.submitPurchaseOrder(submittedPo.id)
+  // 已入库单走付款单全额核销：确认付款单即自动核销，入库不再自动视为已付
+  const payments = new PaymentVoucherService(db)
+  const voucher = await payments.createPaymentVoucher({ purchaseOrderId: receivedPo.id, amount: receivedPo.total, method: 'bank' })
+  await payments.updatePaymentVoucher(voucher.id, { status: 'confirmed' })
   return { draftPo, receivedPo, submittedPo }
 }
 
@@ -188,21 +193,67 @@ describe("DashboardService", () => {
     expect(f.receivedThisMonth).toBe(49800)
   })
 
-  it("应付行只含草稿/已提交/已入库采购单，已付与未付分开", async () => {
+  it("应付行只含草稿/已提交/已审核/部分入库/已入库采购单，已付与未付分开", async () => {
     const { purchase, db, dashboard } = makeDashboard()
     const { draftPo, receivedPo, submittedPo } = await seedPurchaseOrders(purchase, db)
+    // 已审核单也在应付行里（预付场景下也是应付），本地另建一单，不动共享种子
+    const a = await firstSku(db)
+    const approvedPo = await purchase.createPurchaseOrder({ supplierId: "00000000-0000-4000-8000-000000000501", lines: [{ skuId: a.id, quantity: 1 }] })
+    await purchase.submitPurchaseOrder(approvedPo.id)
+    await purchase.approvePurchaseOrder(approvedPo.id)
     const page = await dashboard.listPayables({ page: 1, pageSize: 20 })
 
-    expect(page.total).toBe(3)
+    expect(page.total).toBe(4)
     const byId = new Map(page.items.map((r) => [r.id, r]))
     expect(byId.get(draftPo.id)).toMatchObject({ orderNo: draftPo.orderNo, status: "draft", amount: 19900, settled: 0, unsettled: 19900 })
     expect(byId.get(submittedPo.id)).toMatchObject({ orderNo: submittedPo.orderNo, status: "submitted", amount: 19900, settled: 0, unsettled: 19900 })
+    expect(byId.get(approvedPo.id)).toMatchObject({ orderNo: approvedPo.orderNo, status: "approved", amount: 19900, settled: 0, unsettled: 19900 })
     expect(byId.get(receivedPo.id)).toMatchObject({ orderNo: receivedPo.orderNo, status: "received", amount: 29900, settled: 29900, unsettled: 0 })
+    const f = await dashboard.getFinanceSummary()
+    expect(f.payable).toBe(59700)
     expect(page.items.every((r) => r.currency === "CNY")).toBe(true)
 
     const p2 = await dashboard.listPayables({ page: 2, pageSize: 2 })
-    expect(p2.items).toHaveLength(1)
-    expect(p2.total).toBe(3)
+    expect(p2.items).toHaveLength(2)
+    expect(p2.total).toBe(4)
+  })
+
+  it("历史桥接：单据化之前已付款的旧单无核销记录，仍按已结清算", async () => {
+    const { db, dashboard } = makeDashboard()
+    const sku = await firstSku(db)
+    // 直接落库一单 paid 旧单（无收款单、无核销），模拟演示库 SO-20261129-0001；
+    // createdAt 写到单据化分界（2026-12-07）之前，桥接口径才认它是旧单
+    const sales = new SalesService(db)
+    const order = await sales.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    await sales.confirmOrder(order.id)
+    await db.saveOrder({ ...order, status: "paid", createdAt: "2026-11-29T10:00:00.000Z" })
+    const page = await dashboard.listReceivables({ page: 1, pageSize: 20 })
+    expect(page.items.find((r) => r.id === order.id)).toMatchObject({ settled: 19900, unsettled: 0 })
+    const f = await dashboard.getFinanceSummary()
+    expect(f.receivable).toBe(0)
+    expect(f.receivedThisMonth).toBe(0)
+  })
+
+  it("历史桥接：单据化之前已入库的旧采购单无核销记录，仍按已付算；新单入库不再自动视为已付", async () => {
+    const { purchase, db, dashboard } = makeDashboard()
+    const sku = await firstSku(db)
+    await db.saveSupplier({ id: "00000000-0000-4000-8000-000000000501", tenantId: TENANT_ID, code: "SUP-001", name: "测试供应商", rating: 5, enabled: true })
+    // 直接落库一单 received 旧单（无付款单、无核销），模拟演示库 PO-20261129-0001；
+    // createdAt 写到单据化分界（2026-12-07）之前，桥接口径才认它是旧单
+    const legacy = await purchase.createPurchaseOrder({ supplierId: "00000000-0000-4000-8000-000000000501", lines: [{ skuId: sku.id, quantity: 1 }] })
+    await db.savePurchaseOrder({ ...legacy, status: "received", createdAt: "2026-11-29T10:00:00.000Z" })
+    // 新单走正常流程入库，无付款单
+    const fresh = await purchase.createPurchaseOrder({ supplierId: "00000000-0000-4000-8000-000000000501", lines: [{ skuId: sku.id, quantity: 1 }] })
+    await purchase.submitPurchaseOrder(fresh.id)
+    await purchase.approvePurchaseOrder(fresh.id)
+    await purchase.receivePurchaseOrder(fresh.id)
+    const page = await dashboard.listPayables({ page: 1, pageSize: 20 })
+    const byId = new Map(page.items.map((r) => [r.id, r]))
+    expect(byId.get(legacy.id)).toMatchObject({ status: "received", settled: 19900, unsettled: 0 })
+    expect(byId.get(fresh.id)).toMatchObject({ status: "received", settled: 0, unsettled: 19900 })
+    const f = await dashboard.getFinanceSummary()
+    expect(f.payable).toBe(19900)
+    expect(f.paidThisMonth).toBe(0)
   })
 
   it("采购待办：已提交进“待审核”，已审核/部分入库进“待入库”，草稿与已入库不进", async () => {
@@ -347,7 +398,7 @@ describe("DashboardService 租户时区（Asia/Shanghai）", () => {
     const sku = await firstSku(db)
     const order = await sales.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
     await sales.confirmOrder(order.id)
-    await sales.payOrder(order.id)
+    await payOrderInFull(db, order.id)
 
     const f = await dashboard.getFinanceSummary()
     expect(f.receivedThisMonth).toBe(order.total.amount)

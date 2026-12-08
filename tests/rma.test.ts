@@ -3,13 +3,13 @@ import { RmaService } from "../src/application/rma.service"
 import { SalesService } from "../src/application/sales.service"
 import { DomainError } from "../src/domain/ports"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
-import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
+import { fulfilledOrder, payOrderInFull } from "./finance-helpers"
 
 function makeServices() {
   const db = new InMemoryDatabase()
   return {
     db,
-    sales: new SalesService(db, new MockPaymentGateway()),
+    sales: new SalesService(db),
     rma: new RmaService(db),
   }
 }
@@ -24,15 +24,6 @@ async function secondSku(db: InMemoryDatabase) {
   const sku = (await db.listSkus({ page: 1, pageSize: 20 })).items[1]
   if (!sku) throw new Error("演示数据缺少第二个 SKU")
   return sku
-}
-
-/** 建单→确认→收款→履约，走完一单已发货订单 */
-async function fulfilledOrder(db: InMemoryDatabase, sales: SalesService, skuId: string, quantity: number) {
-  const order = await sales.createOrder({ lines: [{ skuId, quantity }] })
-  await sales.confirmOrder(order.id)
-  await sales.payOrder(order.id)
-  await sales.fulfillOrder(order.id)
-  return order
 }
 
 describe("RmaService", () => {
@@ -60,7 +51,7 @@ describe("RmaService", () => {
     ).rejects.toMatchObject({ code: "INVALID_STATE", status: 409 })
 
     await sales.confirmOrder(draft.id)
-    await sales.payOrder(draft.id)
+    await payOrderInFull(db, draft.id)
     await expect(
       rma.createRma({ orderId: draft.id, skuId: sku.id, quantity: 1, reason: "坏了" })
     ).rejects.toMatchObject({ code: "INVALID_STATE", status: 409 })

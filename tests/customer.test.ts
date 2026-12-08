@@ -3,13 +3,13 @@ import { CustomerService } from "../src/application/customer.service"
 import { SalesService } from "../src/application/sales.service"
 import { DomainError } from "../src/domain/ports"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
-import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
+import { payOrderInFull } from "./finance-helpers"
 
 function makeServices() {
   const db = new InMemoryDatabase()
   return {
     db,
-    sales: new SalesService(db, new MockPaymentGateway()),
+    sales: new SalesService(db),
     customers: new CustomerService(db),
   }
 }
@@ -90,7 +90,7 @@ describe("CustomerService", () => {
 
     await sales.confirmOrder(order.id)
     expect((await customers.findCustomer(customer.id)).totalSpent.amount).toBe(39800)
-    await sales.payOrder(order.id)
+    await payOrderInFull(db, order.id)
     expect((await customers.findCustomer(customer.id)).totalSpent.amount).toBe(39800)
     await sales.fulfillOrder(order.id)
     expect((await customers.findCustomer(customer.id)).totalSpent.amount).toBe(39800)

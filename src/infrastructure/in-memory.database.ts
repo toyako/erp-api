@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type {
+  Allocation,
   ApprovalRule,
   AuditEvent,
   AuditEventListQuery,
@@ -17,12 +18,14 @@ import type {
   Invoice,
   LevelRule,
   PageQueryParams,
+  PaymentVoucher,
   PriceList,
   PriceTier,
   PriceTierListQuery,
   Principal,
   PurchaseOrder,
   Quotation,
+  ReceiptVoucher,
   Rma,
   Role,
   RolePermission,
@@ -36,7 +39,7 @@ import type {
   Warehouse,
 } from '@erp/contracts';
 import { DEFAULT_LOCATION } from '@erp/contracts';
-import { DatabasePort, type Page } from '../domain/ports';
+import { DatabasePort, type AllocationListQuery, type Page } from '../domain/ports';
 import { TENANT_ID } from '../application/sales.service';
 
 interface State {
@@ -62,6 +65,9 @@ interface State {
   exchanges: Exchange[];
   shipments: Shipment[];
   invoices: Invoice[];
+  receiptVouchers: ReceiptVoucher[];
+  paymentVouchers: PaymentVoucher[];
+  allocations: Allocation[];
   transfers: Transfer[];
   stocktakes: Stocktake[];
   approvalRules: ApprovalRule[];
@@ -154,6 +160,9 @@ function seed(): State {
     exchanges: [],
     shipments: [],
     invoices: [],
+    receiptVouchers: [],
+    paymentVouchers: [],
+    allocations: [],
     transfers,
     stocktakes,
     approvalRules,
@@ -593,6 +602,66 @@ export class InMemoryDatabase extends DatabasePort {
     const copy = { ...invoice };
     if (i >= 0) this.state.invoices[i] = copy;
     else this.state.invoices.push(copy);
+  }
+
+  async listReceiptVouchers(params: PageQueryParams) {
+    const sorted = [...this.state.receiptVouchers].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pageOf(sorted.map((v) => ({ ...v })), params);
+  }
+
+  async findReceiptVoucher(id: string) {
+    const found = this.state.receiptVouchers.find((v) => v.id === id);
+    return found ? { ...found } : null;
+  }
+
+  async saveReceiptVoucher(voucher: ReceiptVoucher) {
+    const i = this.state.receiptVouchers.findIndex((v) => v.id === voucher.id);
+    const copy = { ...voucher };
+    if (i >= 0) this.state.receiptVouchers[i] = copy;
+    else this.state.receiptVouchers.push(copy);
+  }
+
+  async listPaymentVouchers(params: PageQueryParams) {
+    const sorted = [...this.state.paymentVouchers].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pageOf(sorted.map((v) => ({ ...v })), params);
+  }
+
+  async findPaymentVoucher(id: string) {
+    const found = this.state.paymentVouchers.find((v) => v.id === id);
+    return found ? { ...found } : null;
+  }
+
+  async savePaymentVoucher(voucher: PaymentVoucher) {
+    const i = this.state.paymentVouchers.findIndex((v) => v.id === voucher.id);
+    const copy = { ...voucher };
+    if (i >= 0) this.state.paymentVouchers[i] = copy;
+    else this.state.paymentVouchers.push(copy);
+  }
+
+  async listAllocations(params: PageQueryParams, query?: AllocationListQuery) {
+    const filtered = this.state.allocations.filter((a) => {
+      if (query?.docId && a.docId !== query.docId) return false;
+      if (query?.docType && a.docType !== query.docType) return false;
+      if (query?.orderId && a.orderId !== query.orderId) return false;
+      return true;
+    });
+    const sorted = [...filtered].sort((a, b) =>
+      query?.order === 'asc'
+        ? a.createdAt.localeCompare(b.createdAt)
+        : b.createdAt.localeCompare(a.createdAt),
+    );
+    return pageOf(sorted.map((a) => ({ ...a })), params);
+  }
+
+  async saveAllocation(allocation: Allocation) {
+    const i = this.state.allocations.findIndex((a) => a.id === allocation.id);
+    const copy = { ...allocation };
+    if (i >= 0) this.state.allocations[i] = copy;
+    else this.state.allocations.push(copy);
+  }
+
+  async deleteAllocation(id: string) {
+    this.state.allocations = this.state.allocations.filter((a) => a.id !== id);
   }
 
   async listTransfers(params: PageQueryParams) {

@@ -1,10 +1,10 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { CustomerService } from '../src/application/customer.service';
 import { DashboardService } from '../src/application/dashboard.service';
+import { ReceiptVoucherService } from '../src/application/receipt-voucher.service';
 import { SalesService } from '../src/application/sales.service';
 import { resolveLevel } from '../src/domain/level-rules';
 import { InMemoryDatabase } from '../src/infrastructure/in-memory.database';
-import { MockPaymentGateway } from '../src/infrastructure/mock-payment.gateway';
 
 const SKU1 = '00000000-0000-4000-8000-000000000101';
 
@@ -17,7 +17,7 @@ describe('第 7 批：客户深化（余额 + 等级规则 + 跟进）', () => {
   beforeEach(() => {
     db = new InMemoryDatabase();
     customers = new CustomerService(db);
-    sales = new SalesService(db, new MockPaymentGateway());
+    sales = new SalesService(db);
     dashboard = new DashboardService(db);
   });
 
@@ -42,14 +42,17 @@ describe('第 7 批：客户深化（余额 + 等级规则 + 跟进）', () => {
     await expect(customers.topupCustomer('00000000-0000-4000-8000-000000000099', { amount: { amount: 100, currency: 'CNY' } })).rejects.toMatchObject({ status: 404 });
   });
 
-  it('余额支付：扣款 + 记 consume 流水 + 订单变已付款；余额不足 409 且订单仍待收款；无客户订单 400', async () => {
+  it('余额收款：扣款 + 记 consume 流水 + 订单变已付款；余额不足 409 且订单仍待收款；无客户订单 400', async () => {
     const c = await customers.createCustomer({ code: 'CUST-001', name: '甲' });
     await customers.topupCustomer(c.id, { amount: { amount: 50000, currency: 'CNY' } });
+    const receipts = new ReceiptVoucherService(db);
     // InMemory 种子 SKU-001 售价 ¥199
     const order = await sales.createOrder({ lines: [{ skuId: SKU1, quantity: 1 }], customerId: c.id });
     await sales.confirmOrder(order.id);
-    const paid = await sales.payOrder(order.id, { useBalance: true });
-    expect(paid.status).toBe('paid');
+    const voucher = await receipts.createReceiptVoucher({ orderId: order.id, amount: order.total, method: 'balance' });
+    const confirmed = await receipts.updateReceiptVoucher(voucher.id, { status: 'confirmed' });
+    expect(confirmed.status).toBe('confirmed');
+    expect((await db.findOrder(order.id))?.status).toBe('paid');
     const after = await customers.findCustomer(c.id);
     expect(after.balance).toEqual({ amount: 30100, currency: 'CNY' });
     const txs = await customers.listBalanceTransactions(c.id, { page: 1, pageSize: 20 });
@@ -57,16 +60,19 @@ describe('第 7 批：客户深化（余额 + 等级规则 + 跟进）', () => {
     expect(txs.items.map((t) => t.kind).sort()).toEqual(['consume', 'topup']);
     const consume = txs.items.find((t) => t.kind === 'consume');
     expect(consume).toMatchObject({ amount: { amount: 19900, currency: 'CNY' }, balanceAfter: { amount: 30100, currency: 'CNY' } });
+    expect(consume?.remark).toContain(voucher.receiptNo);
 
     const big = await sales.createOrder({ lines: [{ skuId: SKU1, quantity: 2 }], customerId: c.id });
     await sales.confirmOrder(big.id);
-    await expect(sales.payOrder(big.id, { useBalance: true })).rejects.toMatchObject({ code: 'INSUFFICIENT_BALANCE', status: 409 });
+    const bigVoucher = await receipts.createReceiptVoucher({ orderId: big.id, amount: big.total, method: 'balance' });
+    await expect(receipts.updateReceiptVoucher(bigVoucher.id, { status: 'confirmed' })).rejects.toMatchObject({ code: 'INSUFFICIENT_BALANCE', status: 409 });
     const still = (await sales.listOrders({ page: 1, pageSize: 20 })).items.find((o) => o.id === big.id);
     expect(still?.status).toBe('confirmed');
 
     const noCustomer = await sales.createOrder({ lines: [{ skuId: SKU1, quantity: 1 }] });
     await sales.confirmOrder(noCustomer.id);
-    await expect(sales.payOrder(noCustomer.id, { useBalance: true })).rejects.toMatchObject({ status: 400 });
+    const noCustomerVoucher = await receipts.createReceiptVoucher({ orderId: noCustomer.id, amount: noCustomer.total, method: 'balance' });
+    await expect(receipts.updateReceiptVoucher(noCustomerVoucher.id, { status: 'confirmed' })).rejects.toMatchObject({ status: 400 });
   });
 
   it('等级自动升降级：建单累计过门槛升 VIP，取消回落普通；改门槛后重评按新门槛', async () => {

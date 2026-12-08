@@ -1,4 +1,5 @@
 import type {
+  Allocation,
   ApprovalRule,
   AuditEvent,
   AuditEventListQuery,
@@ -16,12 +17,14 @@ import type {
   Invoice,
   LevelRule,
   PageQueryParams,
+  PaymentVoucher,
   PriceList,
   PriceTier,
   PriceTierListQuery,
   Principal,
   PurchaseOrder,
   Quotation,
+  ReceiptVoucher,
   Rma,
   Role,
   RolePermission,
@@ -34,6 +37,15 @@ import type {
   Transfer,
   Warehouse,
 } from '@erp/contracts';
+
+/** 核销记录列表过滤：按单据（docId + docType）或按被核销订单查；order 缺省倒序 */
+export type AllocationListQuery = {
+  docId?: string;
+  docType?: Allocation['docType'];
+  orderId?: string;
+  /** 按 createdAt 排序：'desc'（缺省，既有习惯）/ 'asc'（嵌套核销明细用，先核销的在前） */
+  order?: 'asc' | 'desc';
+};
 
 export type DomainErrorCode =
   | 'NOT_FOUND'
@@ -144,6 +156,18 @@ export abstract class DatabasePort {
   abstract listInvoices(params: PageQueryParams): Promise<Page<Invoice>>;
   abstract findInvoice(id: string): Promise<Invoice | null>;
   abstract saveInvoice(invoice: Invoice): Promise<void>;
+  /** 收款单：一张单可多次核销；读路径由 service 汇总核销记录填充派生字段 */
+  abstract listReceiptVouchers(params: PageQueryParams): Promise<Page<ReceiptVoucher>>;
+  abstract findReceiptVoucher(id: string): Promise<ReceiptVoucher | null>;
+  abstract saveReceiptVoucher(voucher: ReceiptVoucher): Promise<void>;
+  /** 付款单：与收款单镜像（无余额方式） */
+  abstract listPaymentVouchers(params: PageQueryParams): Promise<Page<PaymentVoucher>>;
+  abstract findPaymentVoucher(id: string): Promise<PaymentVoucher | null>;
+  abstract savePaymentVoucher(voucher: PaymentVoucher): Promise<void>;
+  /** 核销记录：一条记录 = 一次核销动作；按 docId 查某单的核销，按 orderId 查某单的已核销 */
+  abstract listAllocations(params: PageQueryParams, query?: AllocationListQuery): Promise<Page<Allocation>>;
+  abstract saveAllocation(allocation: Allocation): Promise<void>;
+  abstract deleteAllocation(id: string): Promise<void>;
   abstract listTransfers(params: PageQueryParams): Promise<Page<Transfer>>;
   abstract findTransfer(id: string): Promise<Transfer | null>;
   abstract saveTransfer(transfer: Transfer): Promise<void>;
@@ -169,12 +193,4 @@ export abstract class DatabasePort {
   abstract saveAuditEvent(event: AuditEvent): Promise<void>;
   /** 订单确认与库存占用必须在同一事务边界；回调收到事务内的仓储句柄 */
   abstract runInTransaction<T>(fn: (tx: DatabasePort) => Promise<T>): Promise<T>;
-}
-
-export abstract class PaymentGatewayPort {
-  abstract charge(input: {
-    orderId: string;
-    amount: number;
-    currency: string;
-  }): Promise<{ reference: string }>;
 }

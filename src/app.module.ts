@@ -10,9 +10,11 @@ import { CategoryService } from './application/category.service';
 import { CustomerService } from './application/customer.service';
 import { DashboardService } from './application/dashboard.service';
 import { InvoiceService } from './application/invoice.service';
+import { PaymentVoucherService } from './application/payment-voucher.service';
 import { PriceTierService } from './application/price-tier.service';
 import { ProductService } from './application/product.service';
 import { PurchaseService } from './application/purchase.service';
+import { ReceiptVoucherService } from './application/receipt-voucher.service';
 import { RmaService } from './application/rma.service';
 import { QuotationService } from './application/quotation.service';
 import { SalesService } from './application/sales.service';
@@ -20,9 +22,8 @@ import { ShipmentService } from './application/shipment.service';
 import { StocktakeService } from './application/stocktake.service';
 import { TransferService } from './application/transfer.service';
 import { WarehouseService } from './application/warehouse.service';
-import { DatabasePort, PaymentGatewayPort } from './domain/ports';
+import { DatabasePort } from './domain/ports';
 import { InMemoryDatabase } from './infrastructure/in-memory.database';
-import { MockPaymentGateway } from './infrastructure/mock-payment.gateway';
 import { PrismaDatabase } from './infrastructure/prisma.database';
 import { ErpController } from './interface/http/erp.controller';
 import { AuditInterceptor } from './interface/http/audit.interceptor';
@@ -52,6 +53,8 @@ function createDatabase(): DatabasePort {
     RmaService,
     ShipmentService,
     InvoiceService,
+    ReceiptVoucherService,
+    PaymentVoucherService,
     TransferService,
     StocktakeService,
     ApprovalRuleService,
@@ -62,7 +65,6 @@ function createDatabase(): DatabasePort {
     AuthGuard,
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: DatabasePort, useFactory: createDatabase },
-    { provide: PaymentGatewayPort, useClass: MockPaymentGateway },
   ],
 })
 export class AppModule {}

@@ -3,13 +3,13 @@ import { describe, expect, it } from "vitest"
 import { InvoiceService } from "../src/application/invoice.service"
 import { SalesService } from "../src/application/sales.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
-import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
+import { paidOrder } from "./finance-helpers"
 
 function makeServices() {
   const db = new InMemoryDatabase()
   return {
     db,
-    sales: new SalesService(db, new MockPaymentGateway()),
+    sales: new SalesService(db),
     invoice: new InvoiceService(db),
   }
 }
@@ -18,14 +18,6 @@ async function firstSku(db: InMemoryDatabase) {
   const sku = (await db.listSkus({ page: 1, pageSize: 20 })).items[0]
   if (!sku) throw new Error("演示数据缺少 SKU")
   return sku
-}
-
-/** 建单→确认→收款，走完一单已付款订单（未履约） */
-async function paidOrder(db: InMemoryDatabase, sales: SalesService, skuId: string, quantity: number, customerId?: string) {
-  const order = await sales.createOrder({ lines: [{ skuId, quantity }], ...(customerId ? { customerId } : {}) })
-  await sales.confirmOrder(order.id)
-  await sales.payOrder(order.id)
-  return order
 }
 
 async function makeCustomer(db: InMemoryDatabase, name: string) {

@@ -401,6 +401,64 @@ model Invoice {
   @@map("invoices")
 }
 
+/// 收款单：一张单可多次核销（部分核销），累计核销不超过单据金额；
+/// orderId 有值 = 挂单收款，为空 = 预收（此时 customerId 必填，由 service 校验）；
+/// method 为 balance 时确认扣客户余额，作废时原路还回。
+model ReceiptVoucher {
+  id          String    @id @default(uuid())
+  tenantId    String    @map("tenant_id")
+  receiptNo   String    @unique @map("receipt_no")
+  customerId  String?   @map("customer_id")
+  orderId     String?   @map("order_id")
+  amount      Int
+  currency    String    @db.Char(3)
+  method      String
+  status      String
+  remark      String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  confirmedAt DateTime? @map("confirmed_at")
+
+  @@index([tenantId, status])
+  @@map("receipt_vouchers")
+}
+
+/// 付款单：与收款单镜像；method 只有 bank/cash（供应商没有余额）；
+/// purchaseOrderId 有值 = 挂单付款，为空 = 预付（此时 supplierId 必填）。
+model PaymentVoucher {
+  id              String    @id @default(uuid())
+  tenantId        String    @map("tenant_id")
+  paymentNo       String    @unique @map("payment_no")
+  supplierId      String?   @map("supplier_id")
+  purchaseOrderId String?   @map("purchase_order_id")
+  amount          Int
+  currency        String    @db.Char(3)
+  method          String
+  status          String
+  remark          String?
+  createdAt       DateTime  @default(now()) @map("created_at")
+  confirmedAt     DateTime? @map("confirmed_at")
+
+  @@index([tenantId, status])
+  @@map("payment_vouchers")
+}
+
+/// 核销记录：收款单 / 付款单共用，一条记录 = 一次核销动作；
+/// docType 区分方向（receipt 核销到销售订单，payment 核销到采购订单）。
+model Allocation {
+  id        String   @id @default(uuid())
+  tenantId  String   @map("tenant_id")
+  docType   String   @map("doc_type")
+  docId     String   @map("doc_id")
+  orderId   String   @map("order_id")
+  amount    Int
+  currency  String   @db.Char(3)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([docId])
+  @@index([orderId])
+  @@map("allocations")
+}
+
 /// 调拨：在两个仓库/库位之间移动一个 SKU 的库存；batch_code 为完成时实际动用的源批次
 model Transfer {
   id            String    @id @default(uuid())

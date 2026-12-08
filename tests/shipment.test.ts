@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest"
 import { SalesService } from "../src/application/sales.service"
 import { ShipmentService } from "../src/application/shipment.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
-import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
+import { fulfilledOrder, paidOrder } from "./finance-helpers"
 
 function makeServices() {
   const db = new InMemoryDatabase()
   return {
     db,
-    sales: new SalesService(db, new MockPaymentGateway()),
+    sales: new SalesService(db),
     shipment: new ShipmentService(db),
   }
 }
@@ -17,21 +17,6 @@ async function firstSku(db: InMemoryDatabase) {
   const sku = (await db.listSkus({ page: 1, pageSize: 20 })).items[0]
   if (!sku) throw new Error("演示数据缺少 SKU")
   return sku
-}
-
-/** 建单→确认→收款，走完一单已付款订单（未履约） */
-async function paidOrder(db: InMemoryDatabase, sales: SalesService, skuId: string, quantity: number) {
-  const order = await sales.createOrder({ lines: [{ skuId, quantity }] })
-  await sales.confirmOrder(order.id)
-  await sales.payOrder(order.id)
-  return order
-}
-
-/** 建单→确认→收款→履约，走完一单已发货订单 */
-async function fulfilledOrder(db: InMemoryDatabase, sales: SalesService, skuId: string, quantity: number) {
-  const order = await paidOrder(db, sales, skuId, quantity)
-  await sales.fulfillOrder(order.id)
-  return order
 }
 
 async function lotOf(db: InMemoryDatabase, skuId: string) {

@@ -3,7 +3,6 @@ import { nextDocNo, resetDocNoState } from "../src/domain/doc-no"
 import { todayInTimezone } from "../src/domain/timezone"
 import { SalesService } from "../src/application/sales.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
-import { MockPaymentGateway } from "../src/infrastructure/mock-payment.gateway"
 
 const emptyPage = async () => ({ items: [] as string[], total: 0, page: 1, pageSize: 200 })
 
@@ -44,7 +43,7 @@ describe("nextDocNo", () => {
   it("服务层连建 20 单单号全不重且连续", async () => {
     const date = todayInTimezone().replaceAll("-", "")
     const db = new InMemoryDatabase()
-    const sales = new SalesService(db, new MockPaymentGateway())
+    const sales = new SalesService(db)
     const sku = (await db.listSkus({ page: 1, pageSize: 20 })).items[0]!
     const nos: string[] = []
     for (let i = 0; i < 20; i++) {
@@ -57,7 +56,7 @@ describe("nextDocNo", () => {
 
   it("进程重启后从库里最大序号续发、不从 0001 重发", async () => {
     const db = new InMemoryDatabase()
-    const sales = new SalesService(db, new MockPaymentGateway())
+    const sales = new SalesService(db)
     const sku = (await db.listSkus({ page: 1, pageSize: 20 })).items[0]!
     const first = await sales.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
     const second = await sales.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
