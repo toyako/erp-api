@@ -83,7 +83,11 @@ async function main() {
   const balanceOrder = cid ? await call('/sales/orders', jsonPost({ lines: [{ skuId: sku.id, quantity: 1 }], customerId: cid })) : { status: 0, body: {} };
   const balanceOrderId = balanceOrder.body.id;
   const balanceConfirmed = balanceOrderId ? await call(`/sales/orders/${balanceOrderId}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
-  const balancePaid = balanceOrderId ? await call(`/sales/orders/${balanceOrderId}/pay`, jsonPost({ useBalance: true })) : { status: 0, body: {} };
+  // 收款单据化：余额收款走收款单——建单（method balance）→ 确认时自动扣余额、自动核销满额推订单到 paid
+  const balanceVoucher = balanceOrderId ? await call('/finance/receipts', jsonPost({ orderId: balanceOrderId, amount: { amount: 19900, currency: 'CNY' }, method: 'balance' })) : { status: 0, body: {} };
+  const balanceVoucherConfirmed = balanceVoucher.body.id ? await call(`/finance/receipts/${balanceVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
+  const balanceOrderList = balanceOrderId ? await call('/sales/orders?page=1&pageSize=20') : { status: 0, body: {} };
+  const balanceOrderAfter = (balanceOrderList.body.items || []).find((o) => o.id === balanceOrderId) || {};
   const customerAfterPay = cid ? await call(`/customers/${cid}`) : { status: 0, body: {} };
   // 余额单随后履约出库：把占用的 1 件清掉，否则后段盘点/发货断言会多 1 件占用
   const balanceFulfilled = balanceOrderId ? await call(`/sales/orders/${balanceOrderId}/fulfill`, { method: 'POST' }) : { status: 0, body: {} };
@@ -97,11 +101,19 @@ async function main() {
   const after = await call('/inventory/lots');
   const id = created.body.id;
 
-  const draftPay = id ? await call(`/sales/orders/${id}/pay`, { method: 'POST' }) : { status: 0, body: {} };
+  // 草稿单核销应被拒：收款单挂草稿单建单成功（201），确认+核销同一 PATCH 里显式核销撞上 ALLOCATABLE 只含 confirmed/paid → 409 INVALID_STATE（事务回滚，单据仍草稿）
+  const draftVoucher = id ? await call('/finance/receipts', jsonPost({ orderId: id, amount: { amount: 39800, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
+  const draftPay = draftVoucher.body.id ? await call(`/finance/receipts/${draftVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed', allocation: { orderId: id, amount: { amount: 39800, currency: 'CNY' } } }) }) : { status: 0, body: {} };
   const confirmed = id ? await call(`/sales/orders/${id}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
-  const paid = id ? await call(`/sales/orders/${id}/pay`, { method: 'POST' }) : { status: 0, body: {} };
+  // 主单收款：挂单建收款单 → 确认时自动核销（订单已确认）满额推 paid；同一 PATCH 不能再带 allocation——确认已自动核满，显式核销会撞未核销余额 0 → 409
+  const payVoucher = id ? await call('/finance/receipts', jsonPost({ orderId: id, amount: { amount: 39800, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
+  const payVoucherConfirmed = payVoucher.body.id ? await call(`/finance/receipts/${payVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
+  const paidOrderList = id ? await call('/sales/orders?page=1&pageSize=20') : { status: 0, body: {} };
+  const paidOrderAfter = (paidOrderList.body.items || []).find((o) => o.id === id) || {};
   const fulfilled = id ? await call(`/sales/orders/${id}/fulfill`, { method: 'POST' }) : { status: 0, body: {} };
-  const badState = id ? await call(`/sales/orders/${id}/pay`, { method: 'POST' }) : { status: 0, body: {} };
+  // 已履约单再收款应被拒：确认时自动核销跳过 fulfilled，同一 PATCH 里显式核销撞上不可核销 → 409 INVALID_STATE
+  const terminalVoucher = id ? await call('/finance/receipts', jsonPost({ orderId: id, amount: { amount: 39800, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
+  const badState = terminalVoucher.body.id ? await call(`/finance/receipts/${terminalVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed', allocation: { orderId: id, amount: { amount: 39800, currency: 'CNY' } } }) }) : { status: 0, body: {} };
   const oversell = await call('/sales/orders', jsonPost({ lines: [{ skuId: sku.id, quantity: 99999 }] }));
   const afterRollback = await call('/inventory/lots');
   const afterFulfill = await call('/inventory/lots');
@@ -148,7 +160,8 @@ async function main() {
   const shipOrder = await call('/sales/orders', jsonPost({ lines: [{ skuId: sku.id, quantity: 1 }] }));
   const shipOrderId = shipOrder.body.id;
   const shipOrderConfirmed = shipOrderId ? await call(`/sales/orders/${shipOrderId}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
-  const shipOrderPaid = shipOrderId ? await call(`/sales/orders/${shipOrderId}/pay`, { method: 'POST' }) : { status: 0, body: {} };
+  const shipPayVoucher = shipOrderId ? await call('/finance/receipts', jsonPost({ orderId: shipOrderId, amount: { amount: 19900, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
+  const shipPayVoucherConfirmed = shipPayVoucher.body.id ? await call(`/finance/receipts/${shipPayVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   const shipmentCreated = shipOrderId ? await call('/shipments', jsonPost({ orderId: shipOrderId })) : { status: 0, body: {} };
   const shipmentId = shipmentCreated.body.id;
   const shipmentPicked = shipmentId ? await call(`/shipments/${shipmentId}/pick`, { method: 'POST' }) : { status: 0, body: {} };
@@ -165,7 +178,8 @@ async function main() {
   const invOrder = await call('/sales/orders', jsonPost({ lines: [{ skuId: sku.id, quantity: 1 }] }));
   const invOrderId = invOrder.body.id;
   const invOrderConfirmed = invOrderId ? await call(`/sales/orders/${invOrderId}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
-  const invOrderPaid = invOrderId ? await call(`/sales/orders/${invOrderId}/pay`, { method: 'POST' }) : { status: 0, body: {} };
+  const invPayVoucher = invOrderId ? await call('/finance/receipts', jsonPost({ orderId: invOrderId, amount: { amount: 19900, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
+  const invPayVoucherConfirmed = invPayVoucher.body.id ? await call(`/finance/receipts/${invPayVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   const invoiceCreated = invOrderId ? await call('/invoices', jsonPost({ orderId: invOrderId, amount: { amount: 19900, currency: 'CNY' } })) : { status: 0, body: {} };
   const invoiceId = invoiceCreated.body.id;
   const invoiceIssued = invoiceId ? await call(`/invoices/${invoiceId}/issue`, { method: 'POST' }) : { status: 0, body: {} };
@@ -271,7 +285,7 @@ async function main() {
     crmBalanceTxs: balanceTxs.status === 200 && balanceTxs.body.total === 1 && balanceTxs.body.items[0].kind === 'topup',
     crmLevelRules: Array.isArray(levelRules.body) && levelRules.body.length === 2 && levelRules.body.find((r) => r.level === 'vip').minSpent.amount === 100000,
     crmLevelRuleSet: levelRuleSet.status === 200 && levelRuleSet.body.minSpent && levelRuleSet.body.minSpent.amount === 150000,
-    crmBalancePaid: balancePaid.body.status === 'paid' && customerAfterPay.body.balance && customerAfterPay.body.balance.amount === 30100 && balanceFulfilled.body.status === 'fulfilled',
+    crmBalancePaid: balanceVoucherConfirmed.body.status === 'confirmed' && balanceOrderAfter.status === 'paid' && customerAfterPay.body.balance && customerAfterPay.body.balance.amount === 30100 && balanceFulfilled.body.status === 'fulfilled',
     crmFollowupTodo: todosFollowupBefore.body.total === 1 && (todosFollowupBefore.body.items || [])[0].type === 'followup' && followupDone.body.done === true && todosFollowupAfter.body.total === 0,
     orderCreated: created.status === 201 && created.body.status === 'draft',
     serverSidePricing: created.body.total && created.body.total.amount === 39800,
@@ -279,7 +293,7 @@ async function main() {
     totalUnchanged: lotAfter.totalQty === lotBefore.totalQty,
     draftPayRejected: draftPay.status === 409 && draftPay.body.code === 'INVALID_STATE',
     orderConfirmed: confirmed.body.status === 'confirmed',
-    paid: paid.body.status === 'paid',
+    paid: payVoucherConfirmed.body.status === 'confirmed' && paidOrderAfter.status === 'paid',
     fulfilled: fulfilled.body.status === 'fulfilled',
     terminalStateRejected: badState.status === 409 && badState.body.code === 'INVALID_STATE',
     oversellRejected: oversell.status === 409 && oversell.body.code === 'INSUFFICIENT_STOCK',
