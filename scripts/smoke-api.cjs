@@ -76,13 +76,13 @@ async function main() {
 
   // 第 7 批 CRM：充值 → 余额支付 → 等级规则 → 跟进到期待办 → 完成消失
   const cid = newCustomer.body.id;
-  const topup = cid ? await call(`/customers/${cid}/topup`, jsonPost({ amount: { amount: 50000, currency: 'CNY' }, remark: '冒烟充值' })) : { status: 0, body: {} };
+  const topup = cid ? await call(`/customers/${cid}/balance-txs`, jsonPost({ amount: { amount: 50000, currency: 'CNY' }, remark: '冒烟充值' })) : { status: 0, body: {} };
   const balanceTxs = cid ? await call(`/customers/${cid}/balance-txs`) : { status: 0, body: {} };
   const levelRules = await call('/customer-level-rules');
   const levelRuleSet = await call('/customer-level-rules/vip', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ minSpent: { amount: 150000, currency: 'CNY' } }) });
   const balanceOrder = cid ? await call('/sales/orders', jsonPost({ lines: [{ skuId: sku.id, quantity: 1 }], customerId: cid })) : { status: 0, body: {} };
   const balanceOrderId = balanceOrder.body.id;
-  const balanceConfirmed = balanceOrderId ? await call(`/sales/orders/${balanceOrderId}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
+  const balanceConfirmed = balanceOrderId ? await call(`/sales/orders/${balanceOrderId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   // 收款单据化：余额收款走收款单——建单（method balance）→ 确认时自动扣余额、自动核销满额推订单到 paid
   const balanceVoucher = balanceOrderId ? await call('/finance/receipts', jsonPost({ orderId: balanceOrderId, amount: { amount: 19900, currency: 'CNY' }, method: 'balance' })) : { status: 0, body: {} };
   const balanceVoucherConfirmed = balanceVoucher.body.id ? await call(`/finance/receipts/${balanceVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
@@ -90,7 +90,7 @@ async function main() {
   const balanceOrderAfter = (balanceOrderList.body.items || []).find((o) => o.id === balanceOrderId) || {};
   const customerAfterPay = cid ? await call(`/customers/${cid}`) : { status: 0, body: {} };
   // 余额单随后履约出库：把占用的 1 件清掉，否则后段盘点/发货断言会多 1 件占用
-  const balanceFulfilled = balanceOrderId ? await call(`/sales/orders/${balanceOrderId}/fulfill`, { method: 'POST' }) : { status: 0, body: {} };
+  const balanceFulfilled = balanceOrderId ? await call(`/sales/orders/${balanceOrderId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'fulfilled' }) }) : { status: 0, body: {} };
   const followupCreated = cid ? await call(`/customers/${cid}/followups`, jsonPost({ content: '冒烟跟进', nextAt: new Date(Date.now() - 1000).toISOString() })) : { status: 0, body: {} };
   const todosFollowupBefore = await call('/dashboard/todos?type=followup&page=1&pageSize=20');
   const followupDone = followupCreated.body.id ? await call(`/customers/followups/${followupCreated.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ done: true }) }) : { status: 0, body: {} };
@@ -104,13 +104,13 @@ async function main() {
   // 草稿单核销应被拒：收款单挂草稿单建单成功（201），确认+核销同一 PATCH 里显式核销撞上 ALLOCATABLE 只含 confirmed/paid → 409 INVALID_STATE（事务回滚，单据仍草稿）
   const draftVoucher = id ? await call('/finance/receipts', jsonPost({ orderId: id, amount: { amount: 39800, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
   const draftPay = draftVoucher.body.id ? await call(`/finance/receipts/${draftVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed', allocation: { orderId: id, amount: { amount: 39800, currency: 'CNY' } } }) }) : { status: 0, body: {} };
-  const confirmed = id ? await call(`/sales/orders/${id}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
+  const confirmed = id ? await call(`/sales/orders/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   // 主单收款：挂单建收款单 → 确认时自动核销（订单已确认）满额推 paid；同一 PATCH 不能再带 allocation——确认已自动核满，显式核销会撞未核销余额 0 → 409
   const payVoucher = id ? await call('/finance/receipts', jsonPost({ orderId: id, amount: { amount: 39800, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
   const payVoucherConfirmed = payVoucher.body.id ? await call(`/finance/receipts/${payVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   const paidOrderList = id ? await call('/sales/orders?page=1&pageSize=20') : { status: 0, body: {} };
   const paidOrderAfter = (paidOrderList.body.items || []).find((o) => o.id === id) || {};
-  const fulfilled = id ? await call(`/sales/orders/${id}/fulfill`, { method: 'POST' }) : { status: 0, body: {} };
+  const fulfilled = id ? await call(`/sales/orders/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'fulfilled' }) }) : { status: 0, body: {} };
   // 已履约单再收款应被拒：确认时自动核销跳过 fulfilled，同一 PATCH 里显式核销撞上不可核销 → 409 INVALID_STATE
   const terminalVoucher = id ? await call('/finance/receipts', jsonPost({ orderId: id, amount: { amount: 39800, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
   const badState = terminalVoucher.body.id ? await call(`/finance/receipts/${terminalVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed', allocation: { orderId: id, amount: { amount: 39800, currency: 'CNY' } } }) }) : { status: 0, body: {} };
@@ -119,72 +119,72 @@ async function main() {
   const afterFulfill = await call('/inventory/lots');
   const created2 = await call('/sales/orders', jsonPost({ lines: [{ skuId: sku.id, quantity: 1 }] }));
   const id2 = created2.body.id;
-  const cancelled = id2 ? await call(`/sales/orders/${id2}/cancel`, { method: 'POST' }) : { status: 0, body: {} };
+  const cancelled = id2 ? await call(`/sales/orders/${id2}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }) : { status: 0, body: {} };
   const afterCancel = await call('/inventory/lots');
 
   // 退货闭环：对已履约订单建 RMA（qty 1）→审核→收货回补库存→退款
   const rmaList = await call('/rmas');
   const rmaCreated = await call('/rmas', jsonPost({ orderId: id, skuId: sku.id, quantity: 1, reason: '冒烟退货' }));
   const rmaId = rmaCreated.body.id;
-  const rmaApproved = rmaId ? await call(`/rmas/${rmaId}/approve`, { method: 'POST' }) : { status: 0, body: {} };
-  const rmaReceived = rmaId ? await call(`/rmas/${rmaId}/receive`, { method: 'POST' }) : { status: 0, body: {} };
+  const rmaApproved = rmaId ? await call(`/rmas/${rmaId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'approved' }) }) : { status: 0, body: {} };
+  const rmaReceived = rmaId ? await call(`/rmas/${rmaId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'received' }) }) : { status: 0, body: {} };
   const lotAfterRma = (await call('/inventory/lots')).body.items?.[0] || {};
-  const rmaRefunded = rmaId ? await call(`/rmas/${rmaId}/refund`, { method: 'POST' }) : { status: 0, body: {} };
+  const rmaRefunded = rmaId ? await call(`/rmas/${rmaId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'refunded' }) }) : { status: 0, body: {} };
   const rmaOver = await call('/rmas', jsonPost({ orderId: id, skuId: sku.id, quantity: 2, reason: '超余量' }));
   // 拒绝带原因：第二单退货（余量剩 1）拒绝成功并落库原因；无原因拒绝报 400
   const rma2Created = await call('/rmas', jsonPost({ orderId: id, skuId: sku.id, quantity: 1, reason: '第二单退货' }));
   const rma2Id = rma2Created.body.id;
-  const rma2Rejected = rma2Id ? await call(`/rmas/${rma2Id}/reject`, jsonPost({ reason: '已过退货期限' })) : { status: 0, body: {} };
+  const rma2Rejected = rma2Id ? await call(`/rmas/${rma2Id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'rejected', reason: '已过退货期限' }) }) : { status: 0, body: {} };
   const rma3Created = await call('/rmas', jsonPost({ orderId: id, skuId: sku.id, quantity: 1, reason: '第三单退货' }));
   const rma3Id = rma3Created.body.id;
-  const rma3RejectNoReason = rma3Id ? await call(`/rmas/${rma3Id}/reject`, { method: 'POST' }) : { status: 0, body: {} };
+  const rma3RejectNoReason = rma3Id ? await call(`/rmas/${rma3Id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'rejected' }) }) : { status: 0, body: {} };
 
   // 调拨与盘点闭环：建调拨→提交→审核通过→完成（源批次扣数、目标新建同批次）→建盘点→确认（总量按实盘改）
   const transfersList = await call('/transfers');
   const stocktakesList = await call('/stocktakes');
   const transferCreated = await call('/transfers', jsonPost({ skuId: sku.id, fromLocation: '主仓', toLocation: '华东仓', quantity: 2 }));
   const transferId = transferCreated.body.id;
-  const transferSubmitted = transferId ? await call(`/transfers/${transferId}/submit`, { method: 'POST' }) : { status: 0, body: {} };
-  const transferApproved = transferId ? await call(`/transfers/${transferId}/approve`, { method: 'POST' }) : { status: 0, body: {} };
-  const transferCompleted = transferId ? await call(`/transfers/${transferId}/complete`, { method: 'POST' }) : { status: 0, body: {} };
+  const transferSubmitted = transferId ? await call(`/transfers/${transferId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'submitted' }) }) : { status: 0, body: {} };
+  const transferApproved = transferId ? await call(`/transfers/${transferId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'approved' }) }) : { status: 0, body: {} };
+  const transferCompleted = transferId ? await call(`/transfers/${transferId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'completed' }) }) : { status: 0, body: {} };
   const lotsAfterTransfer = (await call('/inventory/lots')).body.items || [];
   const sourceAfterTransfer = lotsAfterTransfer.find((l) => l.batchCode === 'BATCH-001' && l.location === '主仓') || {};
   const destAfterTransfer = lotsAfterTransfer.find((l) => l.batchCode === 'BATCH-001' && l.location === '华东仓') || {};
   const stocktakeCreated = await call('/stocktakes', jsonPost({ lotId: sourceAfterTransfer.id, countedQty: sourceAfterTransfer.totalQty - 1 }));
   const stocktakeId = stocktakeCreated.body.id;
-  const stocktakeConfirmed = stocktakeId ? await call(`/stocktakes/${stocktakeId}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
+  const stocktakeConfirmed = stocktakeId ? await call(`/stocktakes/${stocktakeId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   const lotsAfterStocktake = (await call('/inventory/lots')).body.items || [];
   const sourceAfterStocktake = lotsAfterStocktake.find((l) => l.batchCode === 'BATCH-001' && l.location === '主仓') || {};
 
   // 发货闭环：新单建单→确认→付款→建发货单→拣货（回填批次）→打包→发货（订单变 fulfilled、库存扣掉）→送达
   const shipOrder = await call('/sales/orders', jsonPost({ lines: [{ skuId: sku.id, quantity: 1 }] }));
   const shipOrderId = shipOrder.body.id;
-  const shipOrderConfirmed = shipOrderId ? await call(`/sales/orders/${shipOrderId}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
+  const shipOrderConfirmed = shipOrderId ? await call(`/sales/orders/${shipOrderId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   const shipPayVoucher = shipOrderId ? await call('/finance/receipts', jsonPost({ orderId: shipOrderId, amount: { amount: 19900, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
   const shipPayVoucherConfirmed = shipPayVoucher.body.id ? await call(`/finance/receipts/${shipPayVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   const shipmentCreated = shipOrderId ? await call('/shipments', jsonPost({ orderId: shipOrderId })) : { status: 0, body: {} };
   const shipmentId = shipmentCreated.body.id;
-  const shipmentPicked = shipmentId ? await call(`/shipments/${shipmentId}/pick`, { method: 'POST' }) : { status: 0, body: {} };
-  const shipmentPacked = shipmentId ? await call(`/shipments/${shipmentId}/pack`, { method: 'POST' }) : { status: 0, body: {} };
-  const shipmentShipped = shipmentId ? await call(`/shipments/${shipmentId}/ship`, jsonPost({ carrier: '顺丰速运', trackingNo: 'SF1234567890' })) : { status: 0, body: {} };
+  const shipmentPicked = shipmentId ? await call(`/shipments/${shipmentId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'picking' }) }) : { status: 0, body: {} };
+  const shipmentPacked = shipmentId ? await call(`/shipments/${shipmentId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'packed' }) }) : { status: 0, body: {} };
+  const shipmentShipped = shipmentId ? await call(`/shipments/${shipmentId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'shipped', carrier: '顺丰速运', trackingNo: 'SF1234567890' }) }) : { status: 0, body: {} };
   const shipOrderList = shipOrderId ? await call('/sales/orders?page=1&pageSize=20') : { status: 0, body: {} };
   const shipOrderAfter = (shipOrderList.body.items || []).find((o) => o.id === shipOrderId) || {};
   const lotsAfterShip = (await call('/inventory/lots')).body.items || [];
   const sourceAfterShip = lotsAfterShip.find((l) => l.batchCode === 'BATCH-001' && l.location === '主仓') || {};
-  const shipmentDelivered = shipmentId ? await call(`/shipments/${shipmentId}/deliver`, { method: 'POST' }) : { status: 0, body: {} };
-  const shipmentBadShip = shipmentId ? await call(`/shipments/${shipmentId}/ship`, jsonPost({ carrier: '顺丰速运', trackingNo: 'SF2' })) : { status: 0, body: {} };
+  const shipmentDelivered = shipmentId ? await call(`/shipments/${shipmentId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'delivered' }) }) : { status: 0, body: {} };
+  const shipmentBadShip = shipmentId ? await call(`/shipments/${shipmentId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'shipped', carrier: '顺丰速运', trackingNo: 'SF2' }) }) : { status: 0, body: {} };
 
   // 发票闭环：新单建单→确认→付款→开票 ¥199（草稿）→开票（已开票）→再开 ¥1 超额 409→作废→重开 ¥199 成功
   const invOrder = await call('/sales/orders', jsonPost({ lines: [{ skuId: sku.id, quantity: 1 }] }));
   const invOrderId = invOrder.body.id;
-  const invOrderConfirmed = invOrderId ? await call(`/sales/orders/${invOrderId}/confirm`, { method: 'POST' }) : { status: 0, body: {} };
+  const invOrderConfirmed = invOrderId ? await call(`/sales/orders/${invOrderId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   const invPayVoucher = invOrderId ? await call('/finance/receipts', jsonPost({ orderId: invOrderId, amount: { amount: 19900, currency: 'CNY' }, method: 'bank' })) : { status: 0, body: {} };
   const invPayVoucherConfirmed = invPayVoucher.body.id ? await call(`/finance/receipts/${invPayVoucher.body.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'confirmed' }) }) : { status: 0, body: {} };
   const invoiceCreated = invOrderId ? await call('/invoices', jsonPost({ orderId: invOrderId, amount: { amount: 19900, currency: 'CNY' } })) : { status: 0, body: {} };
   const invoiceId = invoiceCreated.body.id;
-  const invoiceIssued = invoiceId ? await call(`/invoices/${invoiceId}/issue`, { method: 'POST' }) : { status: 0, body: {} };
+  const invoiceIssued = invoiceId ? await call(`/invoices/${invoiceId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'issued' }) }) : { status: 0, body: {} };
   const invoiceOver = invOrderId ? await call('/invoices', jsonPost({ orderId: invOrderId, amount: { amount: 100, currency: 'CNY' } })) : { status: 0, body: {} };
-  const invoiceVoided = invoiceId ? await call(`/invoices/${invoiceId}/void`, { method: 'POST' }) : { status: 0, body: {} };
+  const invoiceVoided = invoiceId ? await call(`/invoices/${invoiceId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'voided' }) }) : { status: 0, body: {} };
   const invoiceRecreated = invOrderId ? await call('/invoices', jsonPost({ orderId: invOrderId, amount: { amount: 19900, currency: 'CNY' } })) : { status: 0, body: {} };
 
   // 采购深化：建单→提交→审核→部分入库 2/5→收满→入库单两张；驳回须原因
@@ -192,18 +192,18 @@ async function main() {
   const supplierId = supplierCreated.body.id;
   const poCreated = supplierId ? await call('/purchase/orders', jsonPost({ supplierId, lines: [{ skuId: sku.id, quantity: 5 }] })) : { status: 0, body: {} };
   const poId = poCreated.body.id;
-  const poSubmitted = poId ? await call(`/purchase/orders/${poId}/submit`, { method: 'POST' }) : { status: 0, body: {} };
-  const poReceiveEarly = poId ? await call(`/purchase/orders/${poId}/receive`, { method: 'POST' }) : { status: 0, body: {} };
-  const poApproved = poId ? await call(`/purchase/orders/${poId}/approve`, { method: 'POST' }) : { status: 0, body: {} };
-  const poPartial = poId ? await call(`/purchase/orders/${poId}/receive`, jsonPost({ lines: [{ skuId: sku.id, quantity: 2 }] })) : { status: 0, body: {} };
-  const poOver = poId ? await call(`/purchase/orders/${poId}/receive`, jsonPost({ lines: [{ skuId: sku.id, quantity: 4 }] })) : { status: 0, body: {} };
-  const poRest = poId ? await call(`/purchase/orders/${poId}/receive`, jsonPost({ lines: [{ skuId: sku.id, quantity: 3 }] })) : { status: 0, body: {} };
+  const poSubmitted = poId ? await call(`/purchase/orders/${poId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'submitted' }) }) : { status: 0, body: {} };
+  const poReceiveEarly = poId ? await call('/purchase/receipts', jsonPost({ purchaseOrderId: poId })) : { status: 0, body: {} };
+  const poApproved = poId ? await call(`/purchase/orders/${poId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'approved' }) }) : { status: 0, body: {} };
+  const poPartial = poId ? await call('/purchase/receipts', jsonPost({ purchaseOrderId: poId, lines: [{ skuId: sku.id, quantity: 2 }] })) : { status: 0, body: {} };
+  const poOver = poId ? await call('/purchase/receipts', jsonPost({ purchaseOrderId: poId, lines: [{ skuId: sku.id, quantity: 4 }] })) : { status: 0, body: {} };
+  const poRest = poId ? await call('/purchase/receipts', jsonPost({ purchaseOrderId: poId, lines: [{ skuId: sku.id, quantity: 3 }] })) : { status: 0, body: {} };
   const receipts = poId ? await call(`/purchase/receipts?purchaseOrderId=${poId}&page=1&pageSize=20`) : { status: 0, body: {} };
   const po2Created = supplierId ? await call('/purchase/orders', jsonPost({ supplierId, lines: [{ skuId: sku.id, quantity: 1 }] })) : { status: 0, body: {} };
   const po2Id = po2Created.body.id;
-  const po2Submitted = po2Id ? await call(`/purchase/orders/${po2Id}/submit`, { method: 'POST' }) : { status: 0, body: {} };
-  const po2RejectEmpty = po2Id ? await call(`/purchase/orders/${po2Id}/reject`, jsonPost({ reason: '' })) : { status: 0, body: {} };
-  const po2Rejected = po2Id ? await call(`/purchase/orders/${po2Id}/reject`, jsonPost({ reason: '价格高于市场价' })) : { status: 0, body: {} };
+  const po2Submitted = po2Id ? await call(`/purchase/orders/${po2Id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'submitted' }) }) : { status: 0, body: {} };
+  const po2RejectEmpty = po2Id ? await call(`/purchase/orders/${po2Id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'rejected', reason: '' }) }) : { status: 0, body: {} };
+  const po2Rejected = po2Id ? await call(`/purchase/orders/${po2Id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'rejected', reason: '价格高于市场价' }) }) : { status: 0, body: {} };
 
   // 仪表盘汇总：只断言形状与下限——冒烟自身建了 2 单（1 已完成、1 已取消），
   // 其余绝对值会随种子变化，不写死
@@ -246,9 +246,9 @@ async function main() {
   // 差价 +¥120：SKU-002 现行价是冒烟前段新建的 ¥319 价（非种子 ¥299），减退货行价 ¥199
   const excCreated = id ? await call('/sales/exchanges', jsonPost({ orderId: id, returnSkuId: sku.id, returnQty: 1, exchangeSkuId: skuB.id, exchangeQty: 1 })) : { status: 0, body: {} };
   const excId = excCreated.body.id;
-  const excApproved = excId ? await call(`/sales/exchanges/${excId}/approve`, { method: 'POST' }) : { status: 0, body: {} };
-  const excReceived = excId ? await call(`/sales/exchanges/${excId}/receive`, { method: 'POST' }) : { status: 0, body: {} };
-  const excDone = excId ? await call(`/sales/exchanges/${excId}/exchange`, { method: 'POST' }) : { status: 0, body: {} };
+  const excApproved = excId ? await call(`/sales/exchanges/${excId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'approved' }) }) : { status: 0, body: {} };
+  const excReceived = excId ? await call(`/sales/exchanges/${excId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'received' }) }) : { status: 0, body: {} };
+  const excDone = excId ? await call(`/sales/exchanges/${excId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'exchanged' }) }) : { status: 0, body: {} };
   const excOver = id ? await call('/sales/exchanges', jsonPost({ orderId: id, returnSkuId: sku.id, returnQty: 1, exchangeSkuId: skuB.id, exchangeQty: 1 })) : { status: 0, body: {} };
   // CSV 导入：客户 1 建 + 1 编码重复跳过；盘点 BATCH-002 实盘 49 建 1 张（不确认，不动库存）+ 不存在批次错 1 条
   const importForm = new FormData();

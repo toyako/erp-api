@@ -31,31 +31,34 @@ import {
   PageQueryParamsSchema,
   PriceTierListQuerySchema,
   ReceivePurchaseOrderRequestSchema,
-  RejectPurchaseOrderRequestSchema,
   ResolvePriceQuerySchema,
   RoleSchema,
-  RejectExchangeRequestSchema,
-  RejectRmaRequestSchema,
-  RejectTransferRequestSchema,
   ReportQuerySchema,
-  ShipShipmentRequestSchema,
   TodoListQuerySchema,
   TopupRequestSchema,
   UpdateApprovalRuleRequestSchema,
   UpdateCategoryRequestSchema,
   UpdateCustomerFollowupRequestSchema,
   UpdateCustomerRequestSchema,
+  UpdateExchangeRequestSchema,
+  UpdateInvoiceRequestSchema,
   UpdateLevelRuleRequestSchema,
+  UpdateOrderRequestSchema,
   UpdatePaymentVoucherRequestSchema,
   UpdatePriceRequestSchema,
   UpdatePriceTierRequestSchema,
+  UpdatePurchaseOrderRequestSchema,
   UpdateQuotationRequestSchema,
   UpdateReceiptVoucherRequestSchema,
+  UpdateRmaRequestSchema,
+  UpdateShipmentRequestSchema,
   UpdateWarehouseRequestSchema,
   UpdatePrincipalRequestSchema,
   UpdateRolePermissionsRequestSchema,
   UpdateSkuRequestSchema,
+  UpdateStocktakeRequestSchema,
   UpdateSupplierRequestSchema,
+  UpdateTransferRequestSchema,
   type AuditEventListQuery,
   type CreateApprovalRuleRequest,
   type CreateCategoryRequest,
@@ -85,13 +88,9 @@ import {
   type PageQueryParams,
   type PriceTierListQuery,
   type ReceivePurchaseOrderRequest,
-  type RejectPurchaseOrderRequest,
   type ResolvePriceQuery,
-  type RejectExchangeRequest,
-  type RejectRmaRequest,
-  type RejectTransferRequest,
+  type Role,
   type ReportQuery,
-  type ShipShipmentRequest,
   type Sku,
   type Supplier,
   type TodoListQuery,
@@ -100,17 +99,25 @@ import {
   type UpdateCategoryRequest,
   type UpdateCustomerFollowupRequest,
   type UpdateCustomerRequest,
+  type UpdateExchangeRequest,
+  type UpdateInvoiceRequest,
   type UpdateLevelRuleRequest,
+  type UpdateOrderRequest,
   type UpdatePaymentVoucherRequest,
   type UpdatePriceRequest,
   type UpdatePriceTierRequest,
+  type UpdatePurchaseOrderRequest,
   type UpdateQuotationRequest,
   type UpdateReceiptVoucherRequest,
+  type UpdateRmaRequest,
+  type UpdateShipmentRequest,
   type UpdateWarehouseRequest,
   type UpdatePrincipalRequest,
   type UpdateRolePermissionsRequest,
   type UpdateSkuRequest,
+  type UpdateStocktakeRequest,
   type UpdateSupplierRequest,
+  type UpdateTransferRequest,
 } from '@erp/contracts';
 import { IamService } from '../../application/iam.service';
 import { PermissionService } from '../../application/permission.service';
@@ -372,9 +379,9 @@ export class ErpController {
     return this.customer.updateCustomer(id, body);
   }
 
-  /** 客户充值：加预存款余额并记流水 */
+  /** 客户充值：加预存款余额并记流水（RESTful：新建余额流水，返回更新后的客户） */
   @RequirePermission('finance.customers:edit')
-  @Post('customers/:id/topup')
+  @Post('customers/:id/balance-txs')
   topupCustomer(
     @Param('id') id: string,
     @Body(new ZodValidationPipe(TopupRequestSchema)) body: TopupRequest,
@@ -503,43 +510,43 @@ export class ErpController {
     return this.purchase.createPurchaseOrder(body);
   }
 
+  /**
+   * 采购单状态流转（RESTful）：提交 / 审核 / 驳回 / 取消共用一个 PATCH，
+   * 不再为各动作建端点。service 层方法不动，只换 HTTP 层；审批 403 门槛
+   * 在 service 内（roles 照旧传过去）。
+   */
   @RequirePermission('purchase.orders:edit')
-  @Post('purchase/orders/:id/submit')
-  submitPurchaseOrder(@Param('id') id: string) {
-    return this.purchase.submitPurchaseOrder(id);
-  }
-
-  @RequirePermission('purchase.orders:edit')
-  @Post('purchase/orders/:id/approve')
-  approvePurchaseOrder(
+  @Patch('purchase/orders/:id')
+  updatePurchaseOrder(
     @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdatePurchaseOrderRequestSchema)) body: UpdatePurchaseOrderRequest,
     @Req() req: { user?: { roles?: string[] } },
   ) {
-    return this.purchase.approvePurchaseOrder(id, req.user?.roles ?? []);
+    switch (body.status) {
+      case 'submitted':
+        return this.purchase.submitPurchaseOrder(id);
+      case 'approved':
+        return this.purchase.approvePurchaseOrder(id, req.user?.roles ?? []);
+      case 'rejected':
+        return this.purchase.rejectPurchaseOrder(id, body.reason!);
+      case 'cancelled':
+        return this.purchase.cancelPurchaseOrder(id);
+    }
+    throw new DomainError('INVALID_STATE', '未知的采购订单状态', 400);
   }
 
-  @RequirePermission('purchase.orders:edit')
-  @Post('purchase/orders/:id/reject')
-  rejectPurchaseOrder(
-    @Param('id') id: string,
-    @Body(new ZodValidationPipe(RejectPurchaseOrderRequestSchema)) body: RejectPurchaseOrderRequest,
-  ) {
-    return this.purchase.rejectPurchaseOrder(id, body.reason);
-  }
-
-  @RequirePermission('purchase.orders:edit')
-  @Post('purchase/orders/:id/receive')
+  /**
+   * 采购入库（唯一不走 PATCH 的行）：入库目标状态由 service 按收满与否派生
+   * （全收满 → received，否则 → partially_received），客户端事先算不对；
+   * 故单独 POST /purchase/receipts，body { purchaseOrderId, lines? }，
+   * lines 缺省 = 整单收完。service 先跑状态守卫再处理 lines。
+   */
+  @RequirePermission('purchase.receipts:edit')
+  @Post('purchase/receipts')
   receivePurchaseOrder(
-    @Param('id') id: string,
     @Body(new ZodValidationPipe(ReceivePurchaseOrderRequestSchema)) body: ReceivePurchaseOrderRequest,
   ) {
-    return this.purchase.receivePurchaseOrder(id, body);
-  }
-
-  @RequirePermission('purchase.orders:edit')
-  @Post('purchase/orders/:id/cancel')
-  cancelPurchaseOrder(@Param('id') id: string) {
-    return this.purchase.cancelPurchaseOrder(id);
+    return this.purchase.receivePurchaseOrder(body.purchaseOrderId, body);
   }
 
   @RequirePermission('purchase.receipts:view')
@@ -812,30 +819,53 @@ export class ErpController {
   @Post('sales/orders')
   async createOrder(
     @Body(new ZodValidationPipe(CreateOrderRequestSchema)) body: CreateOrderRequest,
+    @Req() req: { user?: { roles?: string[] } },
   ) {
+    if (body.quotationId !== undefined) {
+      // 报价单转订单：行与客户取自报价单本身；转单另查报价单权限
+      // （旧 convert 端点的 sales.quotations:edit），无则 403
+      const granted = await this.permissions.resolvePermissions((req.user?.roles ?? []) as Role[]);
+      if (!this.permissions.hasPermission(granted, 'sales.quotations:edit')) {
+        throw new DomainError('FORBIDDEN', '当前角色没有该操作的权限', 403);
+      }
+      const converted = await this.quotations.convertQuotation(body.quotationId);
+      await this.syncCustomerLevel(converted.customerId);
+      return converted;
+    }
     const order = await this.sales.createOrder(body);
     await this.syncCustomerLevel(order.customerId);
     return order;
   }
 
+  /**
+   * 销售订单状态流转（RESTful）：确认 / 履约 / 取消共用一个 PATCH。
+   * paid → confirmed 回退边只可由收款单作废触发（带前置条件），客户端
+   * PATCH 不可直达：当前 paid + 目标 confirmed 直接 409，不走通用分发。
+   */
   @RequirePermission('sales.orders:edit')
-  @Post('sales/orders/:id/fulfill')
-  fulfill(@Param('id') id: string) {
-    return this.sales.fulfillOrder(id);
-  }
-
-  @RequirePermission('sales.orders:edit')
-  @Post('sales/orders/:id/confirm')
-  confirm(@Param('id') id: string) {
-    return this.sales.confirmOrder(id);
-  }
-
-  @RequirePermission('sales.orders:edit')
-  @Post('sales/orders/:id/cancel')
-  async cancel(@Param('id') id: string) {
-    const order = await this.sales.cancelOrder(id);
-    await this.syncCustomerLevel(order.customerId);
-    return order;
+  @Patch('sales/orders/:id')
+  async updateOrder(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateOrderRequestSchema)) body: UpdateOrderRequest,
+  ) {
+    if (body.status === 'confirmed') {
+      const current = await this.db.findOrder(id);
+      if (current?.status === 'paid') {
+        throw new DomainError('INVALID_STATE', '已付款订单不可直接回退到已确认', 409);
+      }
+    }
+    switch (body.status) {
+      case 'confirmed':
+        return this.sales.confirmOrder(id);
+      case 'fulfilled':
+        return this.sales.fulfillOrder(id);
+      case 'cancelled': {
+        const order = await this.sales.cancelOrder(id);
+        await this.syncCustomerLevel(order.customerId);
+        return order;
+      }
+    }
+    throw new DomainError('INVALID_STATE', '未知的销售订单状态', 400);
   }
 
   /** 报价单：建报价不占库存；转单时复用销售订单建单逻辑 */
@@ -861,39 +891,33 @@ export class ErpController {
     return this.quotations.createQuotation(body);
   }
 
+  /**
+   * 报价单更新（RESTful）：PATCH 既改状态（发送 / 确认 / 失效）也改字段
+   * （客户 / 行）；schema 规定两者互斥。字段编辑仍仅草稿可改，走状态机
+   * 的是状态分支。service 的 priceLines 要求 lines 必传，未带 lines 的
+   * 纯改客户 PATCH 在此用报价单现有的行补齐，service 不动。
+   */
   @RequirePermission('sales.quotations:edit')
-  @Put('sales/quotations/:id')
-  updateQuotation(
+  @Patch('sales/quotations/:id')
+  async updateQuotation(
     @Param('id') id: string,
     @Body(new ZodValidationPipe(UpdateQuotationRequestSchema)) body: UpdateQuotationRequest,
   ) {
-    return this.quotations.updateQuotation(id, body);
-  }
-
-  @RequirePermission('sales.quotations:edit')
-  @Post('sales/quotations/:id/send')
-  sendQuotation(@Param('id') id: string) {
-    return this.quotations.sendQuotation(id);
-  }
-
-  @RequirePermission('sales.quotations:edit')
-  @Post('sales/quotations/:id/confirm')
-  confirmQuotation(@Param('id') id: string) {
-    return this.quotations.confirmQuotation(id);
-  }
-
-  @RequirePermission('sales.quotations:edit')
-  @Post('sales/quotations/:id/expire')
-  expireQuotation(@Param('id') id: string) {
-    return this.quotations.expireQuotation(id);
-  }
-
-  @RequirePermission('sales.quotations:edit')
-  @Post('sales/quotations/:id/convert')
-  async convertQuotation(@Param('id') id: string) {
-    const order = await this.quotations.convertQuotation(id);
-    await this.syncCustomerLevel(order.customerId);
-    return order;
+    if (body.status !== undefined) {
+      switch (body.status) {
+        case 'sent':
+          return this.quotations.sendQuotation(id);
+        case 'confirmed':
+          return this.quotations.confirmQuotation(id);
+        case 'expired':
+          return this.quotations.expireQuotation(id);
+      }
+      throw new DomainError('INVALID_STATE', '未知的报价单状态', 400);
+    }
+    const lines =
+      body.lines ??
+      (await this.quotations.findQuotation(id)).lines.map((l) => ({ skuId: l.skuId, quantity: l.quantity }));
+    return this.quotations.updateQuotation(id, { ...body, lines });
   }
 
   /**
@@ -931,37 +955,26 @@ export class ErpController {
     return this.rma.createRma(body);
   }
 
+  /** 退货单状态流转（RESTful）：审核 / 驳回 / 收货 / 退款 / 取消共用一个 PATCH */
   @RequirePermission('sales.rma:edit')
-  @Post('rmas/:id/approve')
-  approveRma(@Param('id') id: string) {
-    return this.rma.approveRma(id);
-  }
-
-  @RequirePermission('sales.rma:edit')
-  @Post('rmas/:id/reject')
-  rejectRma(
+  @Patch('rmas/:id')
+  updateRma(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(RejectRmaRequestSchema)) body: RejectRmaRequest,
+    @Body(new ZodValidationPipe(UpdateRmaRequestSchema)) body: UpdateRmaRequest,
   ) {
-    return this.rma.rejectRma(id, body.reason);
-  }
-
-  @RequirePermission('sales.rma:edit')
-  @Post('rmas/:id/receive')
-  receiveRma(@Param('id') id: string) {
-    return this.rma.receiveRma(id);
-  }
-
-  @RequirePermission('sales.rma:edit')
-  @Post('rmas/:id/refund')
-  refundRma(@Param('id') id: string) {
-    return this.rma.refundRma(id);
-  }
-
-  @RequirePermission('sales.rma:edit')
-  @Post('rmas/:id/cancel')
-  cancelRma(@Param('id') id: string) {
-    return this.rma.cancelRma(id);
+    switch (body.status) {
+      case 'approved':
+        return this.rma.approveRma(id);
+      case 'rejected':
+        return this.rma.rejectRma(id, body.reason!);
+      case 'received':
+        return this.rma.receiveRma(id);
+      case 'refunded':
+        return this.rma.refundRma(id);
+      case 'cancelled':
+        return this.rma.cancelRma(id);
+    }
+    throw new DomainError('INVALID_STATE', '未知的退货单状态', 400);
   }
 
   /** 审批流配置（第 8 批）：v1 只有采购单门槛一条规则 */
@@ -1011,37 +1024,26 @@ export class ErpController {
     return this.exchange.createExchange(body);
   }
 
+  /** 换货单状态流转（RESTful）：审核 / 驳回 / 收货 / 换货完成 / 取消共用一个 PATCH */
   @RequirePermission('sales.exchanges:edit')
-  @Post('sales/exchanges/:id/approve')
-  approveExchange(@Param('id') id: string) {
-    return this.exchange.approveExchange(id);
-  }
-
-  @RequirePermission('sales.exchanges:edit')
-  @Post('sales/exchanges/:id/reject')
-  rejectExchange(
+  @Patch('sales/exchanges/:id')
+  updateExchange(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(RejectExchangeRequestSchema)) body: RejectExchangeRequest,
+    @Body(new ZodValidationPipe(UpdateExchangeRequestSchema)) body: UpdateExchangeRequest,
   ) {
-    return this.exchange.rejectExchange(id, body.reason);
-  }
-
-  @RequirePermission('sales.exchanges:edit')
-  @Post('sales/exchanges/:id/receive')
-  receiveExchange(@Param('id') id: string) {
-    return this.exchange.receiveExchange(id);
-  }
-
-  @RequirePermission('sales.exchanges:edit')
-  @Post('sales/exchanges/:id/exchange')
-  completeExchange(@Param('id') id: string) {
-    return this.exchange.completeExchange(id);
-  }
-
-  @RequirePermission('sales.exchanges:edit')
-  @Post('sales/exchanges/:id/cancel')
-  cancelExchange(@Param('id') id: string) {
-    return this.exchange.cancelExchange(id);
+    switch (body.status) {
+      case 'approved':
+        return this.exchange.approveExchange(id);
+      case 'rejected':
+        return this.exchange.rejectExchange(id, body.reason!);
+      case 'received':
+        return this.exchange.receiveExchange(id);
+      case 'exchanged':
+        return this.exchange.completeExchange(id);
+      case 'cancelled':
+        return this.exchange.cancelExchange(id);
+    }
+    throw new DomainError('INVALID_STATE', '未知的换货单状态', 400);
   }
 
   /**
@@ -1103,37 +1105,26 @@ export class ErpController {
     return this.shipment.createShipment(body);
   }
 
+  /** 发货单状态流转（RESTful）：拣货 / 打包 / 发货 / 送达 / 取消共用一个 PATCH */
   @RequirePermission('sales.shipments:edit')
-  @Post('shipments/:id/pick')
-  pickShipment(@Param('id') id: string) {
-    return this.shipment.pickShipment(id);
-  }
-
-  @RequirePermission('sales.shipments:edit')
-  @Post('shipments/:id/pack')
-  packShipment(@Param('id') id: string) {
-    return this.shipment.packShipment(id);
-  }
-
-  @RequirePermission('sales.shipments:edit')
-  @Post('shipments/:id/ship')
-  shipShipment(
+  @Patch('shipments/:id')
+  updateShipment(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(ShipShipmentRequestSchema)) body: ShipShipmentRequest,
+    @Body(new ZodValidationPipe(UpdateShipmentRequestSchema)) body: UpdateShipmentRequest,
   ) {
-    return this.shipment.shipShipment(id, body);
-  }
-
-  @RequirePermission('sales.shipments:edit')
-  @Post('shipments/:id/deliver')
-  deliverShipment(@Param('id') id: string) {
-    return this.shipment.deliverShipment(id);
-  }
-
-  @RequirePermission('sales.shipments:edit')
-  @Post('shipments/:id/cancel')
-  cancelShipment(@Param('id') id: string) {
-    return this.shipment.cancelShipment(id);
+    switch (body.status) {
+      case 'picking':
+        return this.shipment.pickShipment(id);
+      case 'packed':
+        return this.shipment.packShipment(id);
+      case 'shipped':
+        return this.shipment.shipShipment(id, { carrier: body.carrier!, trackingNo: body.trackingNo! });
+      case 'delivered':
+        return this.shipment.deliverShipment(id);
+      case 'cancelled':
+        return this.shipment.cancelShipment(id);
+    }
+    throw new DomainError('INVALID_STATE', '未知的发货单状态', 400);
   }
 
   @RequirePermission('finance.invoices:view')
@@ -1158,22 +1149,22 @@ export class ErpController {
     return this.invoice.createInvoice(body);
   }
 
+  /** 发票状态流转（RESTful）：开票 / 作废 / 取消共用一个 PATCH */
   @RequirePermission('finance.invoices:edit')
-  @Post('invoices/:id/issue')
-  issueInvoice(@Param('id') id: string) {
-    return this.invoice.issueInvoice(id);
-  }
-
-  @RequirePermission('finance.invoices:edit')
-  @Post('invoices/:id/void')
-  voidInvoice(@Param('id') id: string) {
-    return this.invoice.voidInvoice(id);
-  }
-
-  @RequirePermission('finance.invoices:edit')
-  @Post('invoices/:id/cancel')
-  cancelInvoice(@Param('id') id: string) {
-    return this.invoice.cancelInvoice(id);
+  @Patch('invoices/:id')
+  updateInvoice(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateInvoiceRequestSchema)) body: UpdateInvoiceRequest,
+  ) {
+    switch (body.status) {
+      case 'issued':
+        return this.invoice.issueInvoice(id);
+      case 'voided':
+        return this.invoice.voidInvoice(id);
+      case 'cancelled':
+        return this.invoice.cancelInvoice(id);
+    }
+    throw new DomainError('INVALID_STATE', '未知的发票状态', 400);
   }
 
   @RequirePermission('stock.transfer:view')
@@ -1198,37 +1189,26 @@ export class ErpController {
     return this.transfer.createTransfer(body);
   }
 
+  /** 调拨单状态流转（RESTful）：提交 / 审核 / 驳回 / 完成 / 取消共用一个 PATCH */
   @RequirePermission('stock.transfer:edit')
-  @Post('transfers/:id/submit')
-  submitTransfer(@Param('id') id: string) {
-    return this.transfer.submitTransfer(id);
-  }
-
-  @RequirePermission('stock.transfer:edit')
-  @Post('transfers/:id/approve')
-  approveTransfer(@Param('id') id: string) {
-    return this.transfer.approveTransfer(id);
-  }
-
-  @RequirePermission('stock.transfer:edit')
-  @Post('transfers/:id/reject')
-  rejectTransfer(
+  @Patch('transfers/:id')
+  updateTransfer(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(RejectTransferRequestSchema)) body: RejectTransferRequest,
+    @Body(new ZodValidationPipe(UpdateTransferRequestSchema)) body: UpdateTransferRequest,
   ) {
-    return this.transfer.rejectTransfer(id, body.reason);
-  }
-
-  @RequirePermission('stock.transfer:edit')
-  @Post('transfers/:id/complete')
-  completeTransfer(@Param('id') id: string) {
-    return this.transfer.completeTransfer(id);
-  }
-
-  @RequirePermission('stock.transfer:edit')
-  @Post('transfers/:id/cancel')
-  cancelTransfer(@Param('id') id: string) {
-    return this.transfer.cancelTransfer(id);
+    switch (body.status) {
+      case 'submitted':
+        return this.transfer.submitTransfer(id);
+      case 'approved':
+        return this.transfer.approveTransfer(id);
+      case 'rejected':
+        return this.transfer.rejectTransfer(id, body.reason!);
+      case 'completed':
+        return this.transfer.completeTransfer(id);
+      case 'cancelled':
+        return this.transfer.cancelTransfer(id);
+    }
+    throw new DomainError('INVALID_STATE', '未知的调拨单状态', 400);
   }
 
   @RequirePermission('stock.transfer:view')
@@ -1253,16 +1233,20 @@ export class ErpController {
     return this.stocktake.createStocktake(body);
   }
 
+  /** 盘点单状态流转（RESTful）：确认 / 取消共用一个 PATCH */
   @RequirePermission('stock.transfer:edit')
-  @Post('stocktakes/:id/confirm')
-  confirmStocktake(@Param('id') id: string) {
-    return this.stocktake.confirmStocktake(id);
-  }
-
-  @RequirePermission('stock.transfer:edit')
-  @Post('stocktakes/:id/cancel')
-  cancelStocktake(@Param('id') id: string) {
-    return this.stocktake.cancelStocktake(id);
+  @Patch('stocktakes/:id')
+  updateStocktake(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateStocktakeRequestSchema)) body: UpdateStocktakeRequest,
+  ) {
+    switch (body.status) {
+      case 'confirmed':
+        return this.stocktake.confirmStocktake(id);
+      case 'cancelled':
+        return this.stocktake.cancelStocktake(id);
+    }
+    throw new DomainError('INVALID_STATE', '未知的盘点单状态', 400);
   }
 
   /** 操作审计日志列表：entity 精确过滤、action 子串过滤；只读，不记审计 */

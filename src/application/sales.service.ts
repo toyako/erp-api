@@ -43,7 +43,9 @@ export class SalesService {
     const lines: OrderLine[] = [];
     let total = zeroMoney();
 
-    for (const item of input.lines) {
+    // lines 必传：建单入口（POST /sales/orders）由 schema 保证——带 quotationId 时分发到
+    // convertQuotation、不进此处，不带时 lines 必填；service 行为不动。
+    for (const item of input.lines!) {
       const sku = await tx.findSku(item.skuId);
       if (!sku) throw new DomainError('NOT_FOUND', `SKU ${item.skuId} 不存在`, 404);
 

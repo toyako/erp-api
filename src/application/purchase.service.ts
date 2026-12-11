@@ -121,10 +121,12 @@ export class PurchaseService {
    * 入库：lines 缺省 = 整单收完（老行为）；传 lines = 按行收指定数量。
    * 每行收到的数量加进批次（无批次新建，batchCode 用采购单号）；receivedQty 累加；
    * 全部行收满 → received，否则 → partially_received；每次入库建一张入库单；同一事务。
+   * （入参只要 lines：采购单 id 走第一个参数；contracts 的 ReceivePurchaseOrderRequest
+   * 另带 purchaseOrderId，那是 POST /purchase/receipts 的 body 形，service 不用它。）
    */
   async receivePurchaseOrder(
     id: string,
-    input: ReceivePurchaseOrderRequest = {},
+    input: Omit<ReceivePurchaseOrderRequest, 'purchaseOrderId'> = {},
   ): Promise<{ order: PurchaseOrder; receipt: GoodsReceipt }> {
     return this.db.runInTransaction(async (tx) => {
       const order = await tx.findPurchaseOrder(id);

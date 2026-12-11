@@ -76,7 +76,9 @@ export class QuotationService {
       input.customerId !== undefined
         ? await this.resolveCustomerId(this.db, input.customerId)
         : quotation.customerId;
-    const { lines, total } = await this.priceLines(this.db, input.lines);
+    // lines 必传：PATCH handler 在调此处前已补齐（未带 lines 的纯改客户请求用报价单现有行），
+    // service 行为不动；contracts 把 UpdateQuotationRequest.lines 放宽为可选后此处不断言会挂 typecheck。
+    const { lines, total } = await this.priceLines(this.db, input.lines!);
     const updated: Quotation = {
       ...quotation,
       lines,
