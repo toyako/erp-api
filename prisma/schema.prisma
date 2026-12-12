@@ -108,17 +108,46 @@ model Warehouse {
   @@map("warehouses")
 }
 
+/// 库存批次：expiryDate 为到期日（只存日期），null = 无期限（存量批次与未填效期的入库批次）；
+/// 临期 [今天, 今天+30天] / 过期 < 今天按 Asia/Shanghai 自然日判定（domain/expiry.ts），
+/// 占用分配走 FEFO（到期早的先占、无期限最后）且跳过过期批。
 model InventoryLot {
-  id           String @id @default(uuid())
-  tenantId     String @map("tenant_id")
-  skuId        String @map("sku_id")
-  batchCode    String @map("batch_code")
-  location     String @map("location")
-  availableQty Int    @map("available_qty")
-  reservedQty  Int    @map("reserved_qty")
-  totalQty     Int    @map("total_qty")
+  id           String    @id @default(uuid())
+  tenantId     String    @map("tenant_id")
+  skuId        String    @map("sku_id")
+  batchCode    String    @map("batch_code")
+  location     String    @map("location")
+  availableQty Int       @map("available_qty")
+  reservedQty  Int       @map("reserved_qty")
+  totalQty     Int       @map("total_qty")
+  expiryDate   DateTime? @map("expiry_date") @db.Date
   @@index([skuId])
   @@map("inventory_lots")
+}
+
+/// 占用明细：建单逐批占用一条记录，取消/履约按记录回原批，盘点超占 LIFO 释放；
+/// 批次 reserved_qty 为 active 记录 remaining_qty 汇总（存量聚合占用无记录、靠代码兼容）
+model StockReservation {
+  id           String    @id @default(uuid())
+  tenantId     String    @map("tenant_id")
+  orderId      String    @map("order_id")
+  orderNo      String    @map("order_no")
+  orderLineId  String    @map("order_line_id")
+  skuId        String    @map("sku_id")
+  lotId        String    @map("lot_id")
+  batchCode    String    @map("batch_code")
+  location     String    @map("location")
+  quantity     Int
+  remainingQty Int       @map("remaining_qty")
+  status       String
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @default(now()) @map("updated_at")
+  closedAt     DateTime? @map("closed_at")
+
+  @@index([orderId])
+  @@index([lotId])
+  @@index([tenantId, status])
+  @@map("stock_reservations")
 }
 
 model StockMovement {
@@ -214,6 +243,9 @@ model Customer {
   enabled   Boolean  @default(true)
   balanceAmount   Int    @default(0) @map("balance_amount")
   balanceCurrency String @default("CNY") @map("balance_currency")
+  /// 信用额度（分）：null = 不限额，0 = 零额度冻结
+  creditLimitAmount   Int?   @map("credit_limit_amount")
+  creditLimitCurrency String @default("CNY") @map("credit_limit_currency")
   createdAt DateTime @default(now()) @map("created_at")
 
   @@index([tenantId])

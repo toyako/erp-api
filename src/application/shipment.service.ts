@@ -9,6 +9,7 @@ import type {
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
 import { deductReservedForOrder } from '../domain/fulfill';
+import { listAllReservations } from '../domain/reservations';
 import { assertShipmentTransition } from '../domain/shipment-state';
 import { TENANT_ID } from './sales.service';
 
@@ -63,17 +64,33 @@ export class ShipmentService {
   }
 
   /**
-   * 拣货：回填每行的 batchCode——取履约扣数的同一批次（findLotBySku），
-   * 与发货时 deductReservedForOrder 扣的批次一致，不另搞 FIFO。
+   * 拣货：回填每行的 batchCode——优先取该订单该行 active 占用明细的批次
+   * （多批时按占用顺序去重后 '/' 连接），与发货时 deductReservedForOrder
+   * 实际扣的批次一致；无 active 记录（存量旧单）回落 findLotBySku 第一批。
+   * 发货单行照抄订单行顺序，按下标对回订单行 id（SKU 对不上时按 SKU 匹配兜底）。
    */
   async pickShipment(id: string): Promise<Shipment> {
     return this.db.runInTransaction(async (tx) => {
       const shipment = await tx.findShipment(id);
       if (!shipment) throw new DomainError('NOT_FOUND', `发货单 ${id} 不存在`, 404);
       assertShipmentTransition(shipment.status, 'picking');
-      for (const line of shipment.lines) {
-        const lot = await tx.findLotBySku(line.skuId);
-        line.batchCode = lot ? lot.batchCode : null;
+      const order = await tx.findOrder(shipment.orderId);
+      const active = order
+        ? await listAllReservations(tx, { orderId: order.id, status: 'active' })
+        : [];
+      for (const [index, line] of shipment.lines.entries()) {
+        const orderLine = order?.lines[index];
+        const lineReservations = active.filter((r) =>
+          orderLine && orderLine.skuId === line.skuId
+            ? r.orderLineId === orderLine.id
+            : r.skuId === line.skuId,
+        );
+        if (lineReservations.length > 0) {
+          line.batchCode = [...new Set(lineReservations.map((r) => r.batchCode))].join('/');
+        } else {
+          const lot = await tx.findLotBySku(line.skuId);
+          line.batchCode = lot ? lot.batchCode : null;
+        }
       }
       shipment.status = 'picking';
       await tx.saveShipment(shipment);

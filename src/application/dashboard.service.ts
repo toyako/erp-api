@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import type {
-  Allocation,
   FinanceSummary,
   MovementListQuery,
   MovementRow,
@@ -13,13 +12,18 @@ import type {
   ReceivableRow,
   ReportRange,
   ReportSummary,
-  Rma,
   SalesOrder,
   TodoItem,
   TodoListQuery,
 } from '@erp/contracts';
 import { DatabasePort, type Page } from '../domain/ports';
-import { netDue } from '../domain/finance';
+import {
+  allocatedByOrderMap,
+  receivableAmounts,
+  refundedAmountsByOrder,
+  VOUCHER_CUTOVER_ISO,
+} from '../domain/finance';
+import { compareFefoLotOrder, expiryOverviewOf, expiryStatus } from '../domain/expiry';
 import { addDays, dateInTimezone, dayStartMsInTimezone, todayInTimezone } from '../domain/timezone';
 
 /**
@@ -39,6 +43,72 @@ function monthDayLabel(date: string): string {
   return `${m}-${String(d).padStart(2, '0')}`;
 }
 
+/** 'YYYY-MM' 加减月数（纯日历运算） */
+function addMonths(yearMonth: string, months: number): string {
+  const total = Number(yearMonth.slice(0, 4)) * 12 + (Number(yearMonth.slice(5, 7)) - 1) + months;
+  const y = Math.floor(total / 12);
+  const m = (total % 12) + 1;
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+type ReportWindow = {
+  startMs: number;
+  endMs: number;
+  prevStartMs: number;
+  prevEndMs: number;
+  /** 区间天数（周转天数分母）：7d/30d/month 为原口径，12m 为近 12 个月实际天数 */
+  days: number;
+  buckets: { label: string; amount: number }[];
+  /** 某单据时刻落入哪个桶（调用方保证已在区间内） */
+  bucketIndex: (iso: string) => number;
+};
+
+/**
+ * 报表区间窗口（销售/采购报表共用）：
+ * - 7d/30d/month：原口径不变——近 N 天（month 为本月已过天数）、6 个等长桶、
+ *   上一区间为紧邻的等长 N 天；
+ * - 12m：近 12 个月按月桶（12 桶，label YYYY-MM，含当月，区间为 11 个月前 1 日
+ *   至今天），上一区间为再往前 12 个月。
+ * 日期一律按租户时区（Asia/Shanghai）自然日。
+ */
+function reportWindow(range: ReportRange, today: string): ReportWindow {
+  const endMs = dayStartMsInTimezone(today) + DAY_MS - 1;
+  if (range === '12m') {
+    const firstMonth = addMonths(today.slice(0, 7), -11);
+    const startMs = dayStartMsInTimezone(`${firstMonth}-01`);
+    const prevStartMs = dayStartMsInTimezone(`${addMonths(firstMonth, -12)}-01`);
+    const labels = Array.from({ length: 12 }, (_, i) => addMonths(firstMonth, i));
+    const indexByMonth = new Map(labels.map((label, i) => [label, i]));
+    const days = Math.round((dayStartMsInTimezone(today) - startMs) / DAY_MS) + 1;
+    return {
+      startMs,
+      endMs,
+      prevStartMs,
+      prevEndMs: startMs - 1,
+      days,
+      buckets: labels.map((label) => ({ label, amount: 0 })),
+      bucketIndex: (iso) => indexByMonth.get(dateInTimezone(iso).slice(0, 7)) ?? 0,
+    };
+  }
+  // month 取本月已过天数（今日是几号），与原前端 rangeDays 口径一致
+  const days = range === '30d' ? 30 : range === 'month' ? Number(today.slice(8, 10)) : 7;
+  const startMs = dayStartMsInTimezone(addDays(today, -(days - 1)));
+  const size = Math.ceil(days / 6);
+  return {
+    startMs,
+    endMs,
+    prevStartMs: startMs - days * DAY_MS,
+    prevEndMs: startMs - 1,
+    days,
+    buckets: Array.from({ length: 6 }, (_, i) => ({
+      label: monthDayLabel(addDays(today, -(days - 1) + i * size)),
+      amount: 0,
+    })),
+    bucketIndex: (iso) =>
+      Math.min(5, Math.floor((new Date(iso).getTime() - startMs) / (DAY_MS * size))),
+  };
+}
+
 function paginate<T>(items: T[], params: PageQueryParams): Page<T> {
   const start = (params.page - 1) * params.pageSize;
   return {
@@ -49,29 +119,6 @@ function paginate<T>(items: T[], params: PageQueryParams): Page<T> {
   };
 }
 
-/**
- * 已退款汇总：按订单汇总已退款（status='refunded'）退货单的退款金额。
- * 退款没有单独的财务单据，财务聚合必须在这里冲减，否则“本月已收”会把已退的钱也算进去。
- */
-function refundedAmountsByOrder(rmas: Rma[]): Map<string, number> {
-  const map = new Map<string, number>();
-  for (const r of rmas) {
-    if (r.status !== 'refunded') continue;
-    map.set(r.orderId, (map.get(r.orderId) ?? 0) + r.refundAmount.amount);
-  }
-  return map;
-}
-
-/** 按被核销订单汇总核销额（只计指定方向：receipt → 销售订单，payment → 采购订单） */
-function allocatedByOrderMap(allocations: Allocation[], docType: Allocation['docType']): Map<string, number> {
-  const map = new Map<string, number>();
-  for (const a of allocations) {
-    if (a.docType !== docType) continue;
-    map.set(a.orderId, (map.get(a.orderId) ?? 0) + a.amount.amount);
-  }
-  return map;
-}
-
 /** 应付行覆盖的采购单状态：草稿 / 已提交 / 已审核 / 部分入库 / 已入库（预付场景下已审核与部分入库也是应付） */
 const PAYABLE_PURCHASE_STATUSES: readonly PurchaseOrder['status'][] = [
   'draft',
@@ -80,40 +127,6 @@ const PAYABLE_PURCHASE_STATUSES: readonly PurchaseOrder['status'][] = [
   'partially_received',
   'received',
 ];
-
-/**
- * 单据化上线分界：2026-12-07 00:00（Asia/Shanghai）之前创建的单据属于无单据时代，
- * 之后创建的单据必须走收付款单。桥接口径只认分界之前的旧单——否则“入库不再视为
- * 已付”会被新单的无核销状态架空（新单入库无付款时 settled 必须为 0）。
- * 任务原文只写了“无核销的旧单按旧口径”，未写新旧如何区分，此处按 createdAt 分界
- * 实现（演示库 SO/PO-20261129-0001 创建于 2026-11-29，在分界之前）。
- */
-const VOUCHER_CUTOVER_ISO = '2026-12-06T16:00:00.000Z'; // 2026-12-07 00:00 Asia/Shanghai
-
-/**
- * 应收行金额：settled = 该单核销总额（上限净应收），unsettled = 净应收 − 已核销。
- * 历史桥接（2026-12-07 之前无单据时代）：分界之前创建、且 paid / fulfilled、
- * 且没有任何核销记录的订单是单据化之前已付款的旧单（如演示库 SO-20261129-0001），
- * 按旧口径 settled = 净应收、unsettled = 0；新单只能走收款单推进 paid，
- * 所以分界之后创建的 paid 订单无核销只可能是数据异常，不走桥接。
- */
-function receivableAmounts(
-  order: SalesOrder,
-  refundedByOrder: Map<string, number>,
-  allocatedByOrder: Map<string, number>,
-): { settled: number; unsettled: number } {
-  const net = netDue(order.total.amount, refundedByOrder.get(order.id) ?? 0);
-  const allocated = allocatedByOrder.get(order.id);
-  if (
-    (order.status === 'paid' || order.status === 'fulfilled') &&
-    allocated === undefined &&
-    order.createdAt < VOUCHER_CUTOVER_ISO
-  ) {
-    return { settled: net, unsettled: 0 };
-  }
-  const settled = Math.min(allocated ?? 0, net);
-  return { settled, unsettled: net - settled };
-}
 
 /**
  * 应付行金额：settled = 该单付款核销总额（上限订单总额），unsettled = 总额 − 已核销。
@@ -252,16 +265,13 @@ export class DashboardService {
   }
 
   async getReport(range: ReportRange): Promise<ReportSummary> {
-    const { orders, lots, skus } = await this.loadAll();
+    const { orders, lots, skus, customers } = await this.loadAll();
     const skuById = new Map(skus.map((s) => [s.id, s]));
+    const customerById = new Map(customers.map((c) => [c.id, c]));
 
-    // month 取本月已过天数（今日是几号），与原前端 rangeDays 口径一致
     const today = todayInTimezone();
-    const days = range === '30d' ? 30 : range === 'month' ? Number(today.slice(8, 10)) : 7;
-    const startMs = dayStartMsInTimezone(addDays(today, -(days - 1)));
-    const endMs = dayStartMsInTimezone(today) + DAY_MS - 1;
-    const prevEndMs = startMs - 1;
-    const prevStartMs = startMs - days * DAY_MS;
+    const { startMs, endMs, prevStartMs, prevEndMs, days, buckets, bucketIndex } =
+      reportWindow(range, today);
     const inRange = (iso: string, s: number, e: number) => {
       const t = new Date(iso).getTime();
       return t >= s && t <= e;
@@ -269,14 +279,8 @@ export class DashboardService {
     const curOrders = orders.filter((o) => o.status !== 'cancelled' && inRange(o.createdAt, startMs, endMs));
     const prevOrders = orders.filter((o) => o.status !== 'cancelled' && inRange(o.createdAt, prevStartMs, prevEndMs));
 
-    const size = Math.ceil(days / 6);
-    const buckets = Array.from({ length: 6 }, (_, i) => ({
-      label: monthDayLabel(addDays(today, -(days - 1) + i * size)),
-      amount: 0,
-    }));
     for (const o of curOrders) {
-      const idx = Math.min(5, Math.floor((new Date(o.createdAt).getTime() - startMs) / (DAY_MS * size)));
-      const bucket = buckets[idx];
+      const bucket = buckets[bucketIndex(o.createdAt)];
       if (bucket) bucket.amount += o.total.amount;
     }
 
@@ -383,7 +387,45 @@ export class DashboardService {
       rows: grossRows,
     };
 
-    return { range, buckets, ranking, turnover, slow, gross };
+    // 客户销售排行：与 SKU ranking 同口径（区间内非 cancelled 订单），按订单总额聚合，
+    // amount 降序取 10（同额按 customerId 固定次序）；change 为金额相对上一等长区间
+    // 的变化百分比（1 位小数，上一区间为 0 时 null）。散客单（无 customerId）不归属客户、不进排行。
+    const curByCustomer = new Map<string, { orderCount: number; qty: number; amount: number }>();
+    for (const o of curOrders) {
+      if (!o.customerId) continue;
+      const e = curByCustomer.get(o.customerId) ?? { orderCount: 0, qty: 0, amount: 0 };
+      e.orderCount += 1;
+      e.qty += o.lines.reduce((n, line) => n + line.quantity, 0);
+      e.amount += o.total.amount;
+      curByCustomer.set(o.customerId, e);
+    }
+    const prevAmountByCustomer = new Map<string, number>();
+    for (const o of prevOrders) {
+      if (!o.customerId) continue;
+      prevAmountByCustomer.set(
+        o.customerId,
+        (prevAmountByCustomer.get(o.customerId) ?? 0) + o.total.amount,
+      );
+    }
+    const customerRanking = [...curByCustomer.entries()]
+      .sort((a, b) => b[1].amount - a[1].amount || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .slice(0, 10)
+      .map(([customerId, v]) => {
+        const p = prevAmountByCustomer.get(customerId) ?? 0;
+        return {
+          customerId,
+          name: customerById.get(customerId)?.name ?? customerId.slice(0, 8),
+          orderCount: v.orderCount,
+          qty: v.qty,
+          amount: v.amount,
+          change: p === 0 ? null : Math.round(((v.amount - p) / p) * 1000) / 10,
+        };
+      });
+
+    // 效期库存概览：当前全部批次快照，不随报表区间变化（口径见 domain/expiry.ts）
+    const expiryOverview = expiryOverviewOf(lots, today);
+
+    return { range, buckets, ranking, turnover, slow, gross, customerRanking, expiryOverview };
   }
 
   /** 采购报表：按采购单创建时间分桶（与 getReport 同口径）；供应商排行按采购金额降序 */
@@ -392,23 +434,15 @@ export class DashboardService {
     const supplierById = new Map(suppliers.map((s) => [s.id, s]));
 
     const today = todayInTimezone();
-    const days = range === '30d' ? 30 : range === 'month' ? Number(today.slice(8, 10)) : 7;
-    const startMs = dayStartMsInTimezone(addDays(today, -(days - 1)));
-    const endMs = dayStartMsInTimezone(today) + DAY_MS - 1;
+    const { startMs, endMs, buckets, bucketIndex } = reportWindow(range, today);
     const inRange = (iso: string) => {
       const t = new Date(iso).getTime();
       return t >= startMs && t <= endMs;
     };
     const curPos = purchaseOrders.filter((p) => p.status !== 'cancelled' && inRange(p.createdAt));
 
-    const size = Math.ceil(days / 6);
-    const buckets = Array.from({ length: 6 }, (_, i) => ({
-      label: monthDayLabel(addDays(today, -(days - 1) + i * size)),
-      amount: 0,
-    }));
     for (const p of curPos) {
-      const idx = Math.min(5, Math.floor((new Date(p.createdAt).getTime() - startMs) / (DAY_MS * size)));
-      const bucket = buckets[idx];
+      const bucket = buckets[bucketIndex(p.createdAt)];
       if (bucket) bucket.amount += p.total.amount;
     }
 
@@ -438,7 +472,7 @@ export class DashboardService {
     return { range, buckets, supplierRanking, statusCounts, receivedRate };
   }
 
-  /** 待办派生：订单按状态一条、退货待审核一条、调拨按状态三条（待提交/待审核/待完成）、盘点待确认一条、采购单按状态两条（待审核/待入库）、发货单按状态三条（待拣货/待打包/待发货）、发票待开具一条、跟进到期一条、可用量 < 20 的批次一条预警；先过滤再分页 */
+  /** 待办派生：订单按状态一条、退货待审核一条、调拨按状态三条（待提交/待审核/待完成）、盘点待确认一条、采购单按状态两条（待审核/待入库）、发货单按状态三条（待拣货/待打包/待发货）、发票待开具一条、跟进到期一条、可用量 < 20 的批次一条预警、临期/过期且有库存的批次一条效期提醒（逐批一条，分页兜底条数）；先过滤再分页 */
   async listTodos(query: TodoListQuery): Promise<Page<TodoItem>> {
     const { orders, lots, rmas, transfers, stocktakes, purchaseOrders, shipments, invoices, followups, customers, exchanges } = await this.loadAll();
     const customerById = new Map(customers.map((c) => [c.id, c]));
@@ -461,6 +495,28 @@ export class DashboardService {
       if (lot.availableQty < WARNING_QTY) {
         items.push({ id: `warn-${lot.id}`, type: 'warning', typeLabel: '预警', cls: 'red', title: `${lot.batchCode} 库存低于安全线`, refNo: lot.batchCode, actor: '系统', time: '', done: false, action: '查看批次', to: '/erp/stock/lots' });
       }
+    }
+    // 效期提醒：过期/临期且 totalQty > 0 的批次逐批一条（到期早的在前，FEFO 序）；
+    // 已占用后过期的批次文案带占用量，占用不自动释放、靠此提醒暴露。
+    const today = todayInTimezone();
+    for (const lot of [...lots].sort(compareFefoLotOrder)) {
+      if (lot.totalQty <= 0) continue;
+      const status = expiryStatus(lot.expiryDate, today);
+      if (status !== 'expired' && status !== 'expiring') continue;
+      const reserved = lot.reservedQty > 0 ? `，其中占用 ${lot.reservedQty} 件` : '';
+      items.push({
+        id: `expiry-${lot.id}`,
+        type: 'expiry',
+        typeLabel: '效期',
+        cls: status === 'expired' ? 'red' : 'orange',
+        title: `${lot.batchCode} ${status === 'expired' ? '已过期' : '临期'}（到期 ${lot.expiryDate}，库存 ${lot.totalQty} 件${reserved}）`,
+        refNo: lot.batchCode,
+        actor: '系统',
+        time: '',
+        done: false,
+        action: '查看批次',
+        to: '/erp/stock/lots',
+      });
     }
     for (const r of rmas) {
       if (r.status === 'requested') {

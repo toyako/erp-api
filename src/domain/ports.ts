@@ -34,6 +34,7 @@ import type {
   Shipment,
   Sku,
   Spu,
+  StockReservation,
   Stocktake,
   Supplier,
   Transfer,
@@ -63,10 +64,18 @@ export type ApprovalRecordListQuery = {
   docId?: string;
 };
 
+/** 占用明细列表过滤：按订单（订单详情）/ 按批次（批次详情）/ 按状态查；createdAt 升序、id 次序 */
+export type StockReservationListQuery = {
+  orderId?: string;
+  lotId?: string;
+  status?: StockReservation['status'];
+};
+
 export type DomainErrorCode =
   | 'NOT_FOUND'
   | 'INSUFFICIENT_STOCK'
   | 'INSUFFICIENT_BALANCE'
+  | 'CREDIT_LIMIT_EXCEEDED'
   | 'INVALID_STATE'
   | 'UNAUTHORIZED'
   | 'CONFLICT'
@@ -126,14 +135,25 @@ export abstract class DatabasePort {
   abstract findWarehouse(id: string): Promise<Warehouse | null>;
   abstract findWarehouseByCode(code: string): Promise<Warehouse | null>;
   abstract saveWarehouse(warehouse: Warehouse): Promise<void>;
+  /** 批次列表：固定序 (batchCode, location, id) 分页；与 FEFO 分配序分离，列表不按效期排 */
   abstract listLots(params: PageQueryParams): Promise<Page<InventoryLot>>;
   abstract findLot(id: string): Promise<InventoryLot | null>;
+  /** 补录/修正批次到期日（PATCH /inventory/lots/:id）：null = 清除为无期限；批次不存在返回 null */
+  abstract updateLotExpiry(id: string, expiryDate: string | null): Promise<InventoryLot | null>;
   /**
    * 同一 SKU 有多个批次时按批次号、库位、id 固定排序取第一批。
-   * 建单占用、取消释放、履约扣减都走这里，必须命中同一批次。
+   * 存量旧单（无占用明细）的取消释放 / 履约扣减、以及采购/RMA/换货入库仍走这里。
    */
   abstract findLotBySku(skuId: string): Promise<InventoryLot | null>;
+  /**
+   * 该 SKU 全部批次，排序与 findLotBySku 同序（batchCode, location, id 升序）；
+   * 建单逐批占用走这里，占用前由 domain/expiry.ts 的 allocatableLots 重排 FEFO 序并跳过期批。
+   */
+  abstract listLotsBySku(skuId: string): Promise<InventoryLot[]>;
   abstract saveLot(lot: InventoryLot): Promise<void>;
+  /** 占用明细：createdAt 升序、id 次序（确定排序，占用顺序可复原） */
+  abstract listReservations(params: PageQueryParams, query?: StockReservationListQuery): Promise<Page<StockReservation>>;
+  abstract saveReservation(reservation: StockReservation): Promise<void>;
   abstract saveOrder(order: SalesOrder): Promise<void>;
   abstract listOrders(params: PageQueryParams): Promise<Page<SalesOrder>>;
   abstract findOrder(id: string): Promise<SalesOrder | null>;

@@ -41,6 +41,7 @@ import type {
   ShipmentLine,
   Sku,
   Spu,
+  StockReservation,
   Stocktake,
   Supplier,
   Transfer,
@@ -53,6 +54,7 @@ import {
   type ApprovalInstanceListQuery,
   type ApprovalRecordListQuery,
   type Page,
+  type StockReservationListQuery,
 } from '../domain/ports';
 
 type Client = PrismaClient | Prisma.TransactionClient;
@@ -139,6 +141,25 @@ type ApprovalInstanceRow = {
   decidedAt: Date | null;
 };
 
+/** 占用明细行记录形状（照抄 AllocationRow 的做法，免得 stub 客户端下 row 落到 unknown） */
+type StockReservationRow = {
+  id: string;
+  tenantId: string;
+  orderId: string;
+  orderNo: string;
+  orderLineId: string;
+  skuId: string;
+  lotId: string;
+  batchCode: string;
+  location: string;
+  quantity: number;
+  remainingQty: number;
+  status: string;
+  createdAt: Date;
+  updatedAt: Date;
+  closedAt: Date | null;
+};
+
 type ApprovalRecordRow = {
   id: string;
   tenantId: string;
@@ -194,6 +215,26 @@ function toApprovalInstance(row: ApprovalInstanceRow): ApprovalInstance {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
+  };
+}
+
+function toStockReservation(row: StockReservationRow): StockReservation {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    orderId: row.orderId,
+    orderNo: row.orderNo,
+    orderLineId: row.orderLineId,
+    skuId: row.skuId,
+    lotId: row.lotId,
+    batchCode: row.batchCode,
+    location: row.location,
+    quantity: row.quantity,
+    remainingQty: row.remainingQty,
+    status: row.status as StockReservation['status'],
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    closedAt: row.closedAt ? row.closedAt.toISOString() : null,
   };
 }
 
@@ -312,6 +353,18 @@ function toSpu(row: {
   };
 }
 
+/**
+ * 到期日转换：DB 为 DATE 列，Prisma 读写都是 UTC 午夜的 Date；
+ * 对外一律 YYYY-MM-DD 字符串或 null（无期限），与 InMemory 适配器同口径。
+ */
+function expiryDateToDb(expiryDate: string | null | undefined): Date | null {
+  return expiryDate ? new Date(`${expiryDate}T00:00:00.000Z`) : null;
+}
+
+function expiryDateFromDb(value: Date | null | undefined): string | null {
+  return value ? value.toISOString().slice(0, 10) : null;
+}
+
 function toLot(row: {
   id: string;
   tenantId: string;
@@ -321,6 +374,7 @@ function toLot(row: {
   availableQty: number;
   reservedQty: number;
   totalQty: number;
+  expiryDate: Date | null;
 }): InventoryLot {
   return {
     id: row.id,
@@ -331,6 +385,7 @@ function toLot(row: {
     availableQty: row.availableQty,
     reservedQty: row.reservedQty,
     totalQty: row.totalQty,
+    expiryDate: expiryDateFromDb(row.expiryDate),
   };
 }
 
@@ -366,6 +421,8 @@ function toCustomer(row: {
   enabled: boolean;
   balanceAmount: number;
   balanceCurrency: string;
+  creditLimitAmount: number | null;
+  creditLimitCurrency: string;
   createdAt: Date;
 }): Customer {
   return {
@@ -379,6 +436,11 @@ function toCustomer(row: {
     // 累计消费不在库里存，由 CustomerService 聚合订单算出
     totalSpent: { amount: 0, currency: 'CNY' },
     balance: { amount: row.balanceAmount, currency: row.balanceCurrency },
+    // 信用额度：amount 为 null = 不限额
+    creditLimit:
+      row.creditLimitAmount === null
+        ? null
+        : { amount: row.creditLimitAmount, currency: row.creditLimitCurrency },
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -1077,8 +1139,13 @@ export class PrismaDatabase extends DatabasePort {
   }
 
   async listLots(params: PageQueryParams) {
+    // 列表固定序 (batchCode, location, id) 确定排序分页，与 InMemory 适配器同口径；
+    // FEFO 分配序只在占用分配时用（domain/expiry.ts），列表不按效期排。
     const [rows, total] = await Promise.all([
-      this.client.inventoryLot.findMany({ orderBy: { batchCode: 'asc' }, ...pageArgs(params) }),
+      this.client.inventoryLot.findMany({
+        orderBy: [{ batchCode: 'asc' }, { location: 'asc' }, { id: 'asc' }],
+        ...pageArgs(params),
+      }),
       this.client.inventoryLot.count(),
     ]);
     return toPage(rows.map(toLot), total, params);
@@ -1089,11 +1156,20 @@ export class PrismaDatabase extends DatabasePort {
     return row ? toLot(row) : null;
   }
 
+  async updateLotExpiry(id: string, expiryDate: string | null) {
+    const existing = await this.client.inventoryLot.findUnique({ where: { id } });
+    if (!existing) return null;
+    const row = await this.client.inventoryLot.update({
+      where: { id },
+      data: { expiryDate: expiryDateToDb(expiryDate) },
+    });
+    return toLot(row);
+  }
+
   /**
    * 同一 SKU 有多个批次时按批次号、库位、id 固定排序取第一批。
-   * 建单占用、取消释放、履约扣减都走这里，必须命中同一批次，
-   * 否则取消会在另一个批次上白放一次、占用永远卡住（2026-11-30
-   * 主仓/华东仓两批同款：建单占了主仓，取消在华东仓放了 0 件）。
+   * 存量旧单（无占用明细）的取消释放 / 履约扣减仍走这里，必须命中同一批次；
+   * 新单建单逐批占用走 listLotsBySku、释放/扣减按占用明细回原批。
    * 与 InMemory 适配器同一口径。
    */
   async findLotBySku(skuId: string) {
@@ -1104,8 +1180,67 @@ export class PrismaDatabase extends DatabasePort {
     return row ? toLot(row) : null;
   }
 
+  async listLotsBySku(skuId: string) {
+    const rows = await this.client.inventoryLot.findMany({
+      where: { skuId },
+      orderBy: [{ batchCode: 'asc' }, { location: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(toLot);
+  }
+
+  async listReservations(params: PageQueryParams, query?: StockReservationListQuery) {
+    const where = {
+      ...(query?.orderId ? { orderId: query.orderId } : {}),
+      ...(query?.lotId ? { lotId: query.lotId } : {}),
+      ...(query?.status ? { status: query.status } : {}),
+    };
+    const [rows, total]: [StockReservationRow[], number] = await Promise.all([
+      this.client.stockReservation.findMany({
+        where,
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        ...pageArgs(params),
+      }),
+      this.client.stockReservation.count({ where }),
+    ]);
+    return toPage(rows.map(toStockReservation), total, params);
+  }
+
+  async saveReservation(reservation: StockReservation) {
+    await this.client.stockReservation.upsert({
+      where: { id: reservation.id },
+      create: {
+        id: reservation.id,
+        tenantId: reservation.tenantId,
+        orderId: reservation.orderId,
+        orderNo: reservation.orderNo,
+        orderLineId: reservation.orderLineId,
+        skuId: reservation.skuId,
+        lotId: reservation.lotId,
+        batchCode: reservation.batchCode,
+        location: reservation.location,
+        quantity: reservation.quantity,
+        remainingQty: reservation.remainingQty,
+        status: reservation.status,
+        createdAt: new Date(reservation.createdAt),
+        updatedAt: new Date(reservation.updatedAt),
+        closedAt: reservation.closedAt ? new Date(reservation.closedAt) : null,
+      },
+      // 占用归属字段（订单/批次/原始量）不变，只更新剩余量与结清状态
+      update: {
+        remainingQty: reservation.remainingQty,
+        status: reservation.status,
+        updatedAt: new Date(reservation.updatedAt),
+        closedAt: reservation.closedAt ? new Date(reservation.closedAt) : null,
+      },
+    });
+  }
+
   async findLotByBatchCode(batchCode: string) {
-    const row = await this.client.inventoryLot.findFirst({ where: { batchCode } });
+    // 同批次号多仓多批时按批次固定序取第一批，与 InMemory 适配器同口径
+    const row = await this.client.inventoryLot.findFirst({
+      where: { batchCode },
+      orderBy: [{ batchCode: 'asc' }, { location: 'asc' }, { id: 'asc' }],
+    });
     return row ? toLot(row) : null;
   }
 
@@ -1121,11 +1256,13 @@ export class PrismaDatabase extends DatabasePort {
         availableQty: lot.availableQty,
         reservedQty: lot.reservedQty,
         totalQty: lot.totalQty,
+        expiryDate: expiryDateToDb(lot.expiryDate),
       },
       update: {
         availableQty: lot.availableQty,
         reservedQty: lot.reservedQty,
         totalQty: lot.totalQty,
+        expiryDate: expiryDateToDb(lot.expiryDate),
       },
     });
   }
@@ -1266,6 +1403,8 @@ export class PrismaDatabase extends DatabasePort {
         enabled: customer.enabled,
         balanceAmount: customer.balance.amount,
         balanceCurrency: customer.balance.currency,
+        creditLimitAmount: customer.creditLimit?.amount ?? null,
+        creditLimitCurrency: customer.creditLimit?.currency ?? 'CNY',
       },
       update: {
         name: customer.name,
@@ -1274,6 +1413,8 @@ export class PrismaDatabase extends DatabasePort {
         enabled: customer.enabled,
         balanceAmount: customer.balance.amount,
         balanceCurrency: customer.balance.currency,
+        creditLimitAmount: customer.creditLimit?.amount ?? null,
+        creditLimitCurrency: customer.creditLimit?.currency ?? 'CNY',
       },
     });
   }

@@ -30,6 +30,8 @@ async function makeCustomer(db: InMemoryDatabase, name: string) {
     level: "regular" as const,
     enabled: true,
     totalSpent: { amount: 0, currency: "CNY" },
+    balance: { amount: 0, currency: "CNY" },
+    creditLimit: null,
     createdAt: new Date().toISOString(),
   }
   await db.saveCustomer(customer)

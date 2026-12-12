@@ -35,6 +35,7 @@ import type {
   Shipment,
   Sku,
   Spu,
+  StockReservation,
   Stocktake,
   Supplier,
   Transfer,
@@ -47,7 +48,9 @@ import {
   type ApprovalInstanceListQuery,
   type ApprovalRecordListQuery,
   type Page,
+  type StockReservationListQuery,
 } from '../domain/ports';
+import { compareLotOrder } from '../domain/expiry';
 import { TENANT_ID } from '../application/sales.service';
 
 interface State {
@@ -60,6 +63,7 @@ interface State {
   categories: Category[];
   warehouses: Warehouse[];
   lots: InventoryLot[];
+  reservations: StockReservation[];
   orders: SalesOrder[];
   quotations: Quotation[];
   suppliers: Supplier[];
@@ -106,9 +110,11 @@ function seed(): State {
     { id: '00000000-0000-4000-8000-000000000301', skuId: skuA, channelCode: 'DIRECT', price: { amount: 19900, currency: 'CNY' }, effectiveFrom: '2026-01-01T00:00:00.000Z' },
     { id: '00000000-0000-4000-8000-000000000302', skuId: skuB, channelCode: 'DIRECT', price: { amount: 29900, currency: 'CNY' }, effectiveFrom: '2026-01-01T00:00:00.000Z' },
   ];
+  // 种子批次 expiryDate 一律 null（无期限）：写死临期日期会随时间变过期，
+  // 临期/过期演示靠管理端 PATCH /inventory/lots/:id 补录到期日。
   const lots: InventoryLot[] = [
-    { id: '00000000-0000-4000-8000-000000000201', tenantId: TENANT_ID, skuId: skuA, batchCode: 'BATCH-001', location: DEFAULT_LOCATION, availableQty: 100, reservedQty: 0, totalQty: 100 },
-    { id: '00000000-0000-4000-8000-000000000202', tenantId: TENANT_ID, skuId: skuB, batchCode: 'BATCH-002', location: '华东仓', availableQty: 50, reservedQty: 0, totalQty: 50 },
+    { id: '00000000-0000-4000-8000-000000000201', tenantId: TENANT_ID, skuId: skuA, batchCode: 'BATCH-001', location: DEFAULT_LOCATION, availableQty: 100, reservedQty: 0, totalQty: 100, expiryDate: null },
+    { id: '00000000-0000-4000-8000-000000000202', tenantId: TENANT_ID, skuId: skuB, batchCode: 'BATCH-002', location: '华东仓', availableQty: 50, reservedQty: 0, totalQty: 50, expiryDate: null },
   ];
   /**
    * 演示退货单：与 Prisma seed / admin 演示兜底同口径（RMA-DEMO-001、SKU-001 ×1、¥199、待审核）。
@@ -157,6 +163,8 @@ function seed(): State {
     categories,
     warehouses,
     lots,
+    // 种子批次 reserved=0，不预置占用明细（与 Prisma seed 同口径）
+    reservations: [],
     orders: [],
     quotations: [],
     suppliers: [],
@@ -208,6 +216,16 @@ function copyApprovalInstance(instance: ApprovalInstance): ApprovalInstance {
 
 function copyApprovalRecord(record: ApprovalRecord): ApprovalRecord {
   return { ...record, actorRoles: [...record.actorRoles] };
+}
+
+/** 客户深拷贝（totalSpent / balance / creditLimit 都是嵌套 Money，浅拷贝会串改内部状态；种子客户为空，新建客户 creditLimit 缺省 null 由 CustomerService 保证） */
+function copyCustomer(customer: Customer): Customer {
+  return {
+    ...customer,
+    totalSpent: { ...customer.totalSpent },
+    balance: { ...customer.balance },
+    creditLimit: customer.creditLimit ? { ...customer.creditLimit } : null,
+  };
 }
 
 /** 演示适配器：无外部依赖，可离线运行；生产适配器用 Prisma 实现同一端口 */
@@ -370,31 +388,69 @@ export class InMemoryDatabase extends DatabasePort {
     if (i >= 0) this.state.warehouses[i] = copy;
     else this.state.warehouses.push(copy);
   }
-  async listLots(params: PageQueryParams) { return pageOf(this.state.lots.map((l) => ({ ...l })), params); }
+  async listLots(params: PageQueryParams) {
+    // 列表固定序 (batchCode, location, id) 确定排序分页，与 Prisma 适配器同口径；
+    // FEFO 分配序只在占用分配时用（domain/expiry.ts），列表不按效期排。
+    const sorted = [...this.state.lots].sort(compareLotOrder);
+    return pageOf(sorted.map((l) => ({ ...l })), params);
+  }
   async findLot(id: string) {
     const found = this.state.lots.find((l) => l.id === id);
     return found ? { ...found } : null;
   }
+  async updateLotExpiry(id: string, expiryDate: string | null) {
+    const found = this.state.lots.find((l) => l.id === id);
+    if (!found) return null;
+    found.expiryDate = expiryDate;
+    return { ...found };
+  }
   async findLotBySku(skuId: string) {
     // 与 Prisma 适配器同一口径：按批次号、库位、id 固定排序取第一批
-    //（不用数组顺序：建单占用与取消释放必须命中同一批次）。
-    // 比较用码位顺序，与 Postgres C 排序一致，不用 localeCompare。
-    const byLotOrder = (a: InventoryLot, b: InventoryLot) =>
-      a.batchCode < b.batchCode ? -1 : a.batchCode > b.batchCode ? 1
-        : a.location < b.location ? -1 : a.location > b.location ? 1
-          : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    const found = [...this.state.lots].filter((l) => l.skuId === skuId).sort(byLotOrder)[0];
-    return found ? { ...found } : null;
+    //（不用数组顺序：存量旧单的释放/扣减必须命中同一批次）。
+    const found = (await this.listLotsBySku(skuId))[0];
+    return found ?? null;
+  }
+
+  async listLotsBySku(skuId: string) {
+    // 批次固定序 (batchCode, location, id)，比较器在 domain/expiry.ts 与 Prisma 适配器共用口径
+    return this.state.lots
+      .filter((l) => l.skuId === skuId)
+      .sort(compareLotOrder)
+      .map((l) => ({ ...l }));
+  }
+
+  async listReservations(params: PageQueryParams, query?: StockReservationListQuery) {
+    const filtered = this.state.reservations.filter((r) => {
+      if (query?.orderId && r.orderId !== query.orderId) return false;
+      if (query?.lotId && r.lotId !== query.lotId) return false;
+      if (query?.status && r.status !== query.status) return false;
+      return true;
+    });
+    // createdAt 升序、id 次序（码位顺序），与 Prisma 适配器同口径
+    const sorted = [...filtered].sort((a, b) =>
+      a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1
+        : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+    );
+    return pageOf(sorted.map((r) => ({ ...r })), params);
+  }
+
+  async saveReservation(reservation: StockReservation) {
+    const i = this.state.reservations.findIndex((r) => r.id === reservation.id);
+    const copy = { ...reservation };
+    if (i >= 0) this.state.reservations[i] = copy;
+    else this.state.reservations.push(copy);
   }
 
   async findLotByBatchCode(batchCode: string) {
-    const found = this.state.lots.find((l) => l.batchCode === batchCode);
+    // 同批次号多仓多批时按批次固定序取第一批，与 Prisma 适配器同口径
+    const found = [...this.state.lots].sort(compareLotOrder).find((l) => l.batchCode === batchCode);
     return found ? { ...found } : null;
   }
 
   async saveLot(lot: InventoryLot) {
     const i = this.state.lots.findIndex((l) => l.id === lot.id);
-    const copy = { ...lot };
+    // expiryDate 缺省归一化为 null（无期限），存量调用方不带该字段时行为不变
+    const copy = { ...lot, expiryDate: lot.expiryDate ?? null };
     if (i >= 0) this.state.lots[i] = copy;
     else this.state.lots.push(copy);
   }
@@ -481,17 +537,17 @@ export class InMemoryDatabase extends DatabasePort {
         )
       : this.state.customers;
     const sorted = [...filtered].sort((a, b) => a.code.localeCompare(b.code));
-    return pageOf(sorted.map((c) => ({ ...c })), params);
+    return pageOf(sorted.map(copyCustomer), params);
   }
 
   async findCustomer(id: string) {
     const found = this.state.customers.find((c) => c.id === id);
-    return found ? { ...found } : null;
+    return found ? copyCustomer(found) : null;
   }
 
   async saveCustomer(customer: Customer) {
     const i = this.state.customers.findIndex((c) => c.id === customer.id);
-    const copy = { ...customer };
+    const copy = copyCustomer(customer);
     if (i >= 0) this.state.customers[i] = copy;
     else this.state.customers.push(copy);
   }

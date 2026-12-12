@@ -45,6 +45,7 @@ import {
   UpdateExchangeRequestSchema,
   UpdateInvoiceRequestSchema,
   UpdateLevelRuleRequestSchema,
+  UpdateLotRequestSchema,
   UpdateOrderRequestSchema,
   UpdatePaymentVoucherRequestSchema,
   UpdatePriceRequestSchema,
@@ -106,6 +107,7 @@ import {
   type UpdateExchangeRequest,
   type UpdateInvoiceRequest,
   type UpdateLevelRuleRequest,
+  type UpdateLotRequest,
   type UpdateOrderRequest,
   type UpdatePaymentVoucherRequest,
   type UpdatePriceRequest,
@@ -129,6 +131,7 @@ import { QuotationService } from '../../application/quotation.service';
 import { ApprovalRuleService } from '../../application/approval-rule.service';
 import { ApprovalService, type ApprovalActor } from '../../application/approval.service';
 import { CategoryService } from '../../application/category.service';
+import { CreditService } from '../../application/credit.service';
 import { CustomerService } from '../../application/customer.service';
 import { DashboardService } from '../../application/dashboard.service';
 import { ExchangeService } from '../../application/exchange.service';
@@ -138,6 +141,7 @@ import { PurchaseService } from '../../application/purchase.service';
 import { RmaService } from '../../application/rma.service';
 import { SalesService, TENANT_ID } from '../../application/sales.service';
 import { ShipmentService } from '../../application/shipment.service';
+import { InventoryService } from '../../application/inventory.service';
 import { InvoiceService } from '../../application/invoice.service';
 import { PaymentVoucherService } from '../../application/payment-voucher.service';
 import { ReceiptVoucherService } from '../../application/receipt-voucher.service';
@@ -178,6 +182,8 @@ export class ErpController {
     private readonly db: DatabasePort,
     // 追加在末尾：旧测试手工按位置构造 controller，插中间会错位；缺省时自建（与各 service 同款）
     private readonly approvals: ApprovalService = new ApprovalService(db),
+    private readonly credit: CreditService = new CreditService(db),
+    private readonly inventory: InventoryService = new InventoryService(db),
   ) {}
 
   @Public()
@@ -237,6 +243,15 @@ export class ErpController {
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
   ) {
     return this.dashboard.listPayables(query);
+  }
+
+  /** 应收账龄按客户汇总（只读）：只列有应收或超额度的客户，口径见 CreditService */
+  @RequirePermission('finance.receivables:view')
+  @Get('finance/receivable-aging')
+  receivableAging(
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    return this.credit.listReceivableAging(query);
   }
 
   /**
@@ -395,6 +410,13 @@ export class ErpController {
     @Body(new ZodValidationPipe(TopupRequestSchema)) body: TopupRequest,
   ) {
     return this.customer.topupCustomer(id, body);
+  }
+
+  /** 单客户信用汇总（只读）：额度/已用/可用/应收/账龄桶/占额度订单明细；额度编辑走 PATCH customers/:id */
+  @RequirePermission('finance.customers:view')
+  @Get('customers/:id/credit-summary')
+  customerCreditSummary(@Param('id') id: string) {
+    return this.credit.getCustomerCreditSummary(id);
   }
 
   /** 客户余额流水：按创建时间倒序 */
@@ -815,12 +837,46 @@ export class ErpController {
     return this.db.listLots(query);
   }
 
+  /** 批次到期日补录/修正：body.expiryDate 传日期串设为该日、传 null 清除为无期限；批次不存在 404 */
+  @RequirePermission('stock.lots:edit')
+  @Patch('inventory/lots/:id')
+  async updateLot(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateLotRequestSchema)) body: UpdateLotRequest,
+  ) {
+    return this.inventory.updateLot(id, body);
+  }
+
+  /** 批次占用明细：该批被哪些订单占了多少（createdAt 升序）；批次不存在 404 */
+  @RequirePermission('stock.lots:view')
+  @Get('inventory/lots/:id/reservations')
+  async lotReservations(
+    @Param('id') id: string,
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    const lot = await this.db.findLot(id);
+    if (!lot) throw new DomainError('NOT_FOUND', `批次 ${id} 不存在`, 404);
+    return this.db.listReservations(query, { lotId: id });
+  }
+
   @RequirePermission('sales.orders:view')
   @Get('sales/orders')
   async orders(
     @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
   ) {
     return this.sales.listOrders(query);
+  }
+
+  /** 订单占用明细：该单逐批占了哪些仓/批（createdAt 升序即占用顺序）；订单不存在 404 */
+  @RequirePermission('sales.orders:view')
+  @Get('sales/orders/:id/reservations')
+  async orderReservations(
+    @Param('id') id: string,
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    const order = await this.db.findOrder(id);
+    if (!order) throw new DomainError('NOT_FOUND', `订单 ${id} 不存在`, 404);
+    return this.db.listReservations(query, { orderId: id });
   }
 
   @RequirePermission('sales.orders:edit')

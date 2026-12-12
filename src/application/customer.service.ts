@@ -81,6 +81,8 @@ export class CustomerService {
       enabled: true,
       totalSpent: { amount: 0, currency: 'CNY' },
       balance: { amount: 0, currency: 'CNY' },
+      // 信用额度：不传或传 null = 不限额
+      creditLimit: input.creditLimit ?? null,
       createdAt: new Date().toISOString(),
     };
     await this.db.saveCustomer(customer);
@@ -94,7 +96,8 @@ export class CustomerService {
       input.name === undefined &&
       input.phone === undefined &&
       input.level === undefined &&
-      input.enabled === undefined
+      input.enabled === undefined &&
+      input.creditLimit === undefined
     ) {
       throw new DomainError('INVALID_STATE', '至少修改一个字段', 400);
     }
@@ -104,6 +107,9 @@ export class CustomerService {
       phone: input.phone ?? found.phone,
       level: input.level ?? found.level,
       enabled: input.enabled ?? found.enabled,
+      // creditLimit 区分 undefined（不动）与 null（改回不限额），不能用 ??
+      creditLimit:
+        input.creditLimit !== undefined ? input.creditLimit : found.creditLimit,
     };
     await this.db.saveCustomer(merged);
     const spent = spentByCustomer(await this.collectAllOrders());

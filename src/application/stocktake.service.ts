@@ -6,6 +6,7 @@ import type {
   Stocktake,
 } from '@erp/contracts';
 import { DatabasePort, DomainError } from '../domain/ports';
+import { listAllReservations } from '../domain/reservations';
 import { nextDocNo } from '../domain/doc-no';
 import { assertStocktakeTransition } from '../domain/stocktake-state';
 import { TENANT_ID } from './sales.service';
@@ -63,6 +64,31 @@ export class StocktakeService {
       assertStocktakeTransition(stocktake.status, 'confirmed');
       const lot = await tx.findLot(stocktake.lotId);
       if (!lot) throw new DomainError('NOT_FOUND', `批次 ${stocktake.lotId} 不存在`, 404);
+      // 超占部分（excess）先落到占用明细：该批 active 记录后建先释（LIFO），
+      // 每条释 min(remainingQty, excess 剩余)，减到 0 结清为 released；
+      // 记录不够释的部分是存量聚合占用，由下面批字段公式直接减 reserved。
+      // 盘点释放不加回 available（总量已改为实盘，available 由公式重算）。
+      const excess = lot.reservedQty - Math.min(lot.reservedQty, stocktake.countedQty);
+      if (excess > 0) {
+        const active = await listAllReservations(tx, { lotId: lot.id, status: 'active' });
+        // listAllReservations 为 createdAt 升序、id 次序；倒序即 LIFO（同刻 id 降序兜底）
+        active.reverse();
+        let excessLeft = excess;
+        const now = new Date().toISOString();
+        for (const reservation of active) {
+          if (excessLeft <= 0) break;
+          const released = Math.min(reservation.remainingQty, excessLeft);
+          if (released <= 0) continue;
+          reservation.remainingQty -= released;
+          if (reservation.remainingQty === 0) {
+            reservation.status = 'released';
+            reservation.closedAt = now;
+          }
+          reservation.updatedAt = now;
+          await tx.saveReservation(reservation);
+          excessLeft -= released;
+        }
+      }
       lot.reservedQty = Math.min(lot.reservedQty, stocktake.countedQty);
       lot.totalQty = stocktake.countedQty;
       lot.availableQty = stocktake.countedQty - lot.reservedQty;

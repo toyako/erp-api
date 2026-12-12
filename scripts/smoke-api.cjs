@@ -121,6 +121,10 @@ async function main() {
   const id2 = created2.body.id;
   const cancelled = id2 ? await call(`/sales/orders/${id2}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }) : { status: 0, body: {} };
   const afterCancel = await call('/inventory/lots');
+  // 占用明细：主单已履约，记录应为 consumed；按订单 / 按批次两接口都能查到
+  const orderReservations = id ? await call(`/sales/orders/${id}/reservations`) : { status: 0, body: {} };
+  const firstLotId = (before.body.items || [])[0]?.id;
+  const lotReservations = firstLotId ? await call(`/inventory/lots/${firstLotId}/reservations`) : { status: 0, body: {} };
 
   // 退货闭环：对已履约订单建 RMA（qty 1）→审核→收货回补库存→退款
   const rmaList = await call('/rmas');
@@ -232,6 +236,9 @@ async function main() {
   const payables = await call('/dashboard/payables?page=1&pageSize=2');
   const activity = await call('/dashboard/recent-activity');
   const movements = await call('/dashboard/movements?page=1&pageSize=2');
+  // 信用额度与账龄（只读形状断言，不改演示客户额度）：账龄页 + 冒烟客户信用汇总
+  const receivableAging = await call('/finance/receivable-aging?page=1&pageSize=20');
+  const creditSummary = cid ? await call(`/customers/${cid}/credit-summary`) : { status: 0, body: {} };
 
   // 审计日志：写请求已记（建客户等），entity 过滤有效；GET 本身不记（两次查总数不变）
   const auditAll = await call('/audit/events?page=1&pageSize=5');
@@ -257,6 +264,25 @@ async function main() {
   const importForm2 = new FormData();
   importForm2.append('file', new Blob(['batchCode,countedQty\nBATCH-002,49\nBATCH-999,10\n'], { type: 'text/csv' }), 'stocktake.csv');
   const importStocktakes = await call('/import/stocktake', { method: 'POST', body: importForm2 });
+
+  // 效期与经营报表：批次补录到期日（临期）→ 待办效期提醒 → 清除；不存在批次 404；
+  // 采购入库带 expiryDate 合并进既有无期限批次；12m 报表 12 个按月桶；客户排行/效期概览形状
+  const expirySoon = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+  const lotsNow = (await call('/inventory/lots?page=1&pageSize=20')).body.items || [];
+  const lotB = lotsNow.find((l) => l.batchCode === 'BATCH-002') || {};
+  const lotExpiryPatched = lotB.id ? await call(`/inventory/lots/${lotB.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expiryDate: expirySoon }) }) : { status: 0, body: {} };
+  const todosExpiry = await call('/dashboard/todos?type=expiry&page=1&pageSize=20');
+  const lotExpiryCleared = lotB.id ? await call(`/inventory/lots/${lotB.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expiryDate: null }) }) : { status: 0, body: {} };
+  const lotExpiryMissing = await call('/inventory/lots/00000000-0000-4000-8000-000000000999', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expiryDate: expirySoon }) });
+  const poExpiryCreated = supplierId ? await call('/purchase/orders', jsonPost({ supplierId, lines: [{ skuId: skuB.id, quantity: 1 }] })) : { status: 0, body: {} };
+  const poExpiryId = poExpiryCreated.body.id;
+  const poExpirySubmitted = poExpiryId ? await call(`/purchase/orders/${poExpiryId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'submitted' }) }) : { status: 0, body: {} };
+  const poExpiryApproved = poExpiryId ? await call(`/purchase/orders/${poExpiryId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'approved' }) }) : { status: 0, body: {} };
+  const poExpiryReceived = poExpiryId ? await call('/purchase/receipts', jsonPost({ purchaseOrderId: poExpiryId, lines: [{ skuId: skuB.id, quantity: 1, expiryDate: expirySoon }] })) : { status: 0, body: {} };
+  const lotBAfterReceipt = ((await call('/inventory/lots?page=1&pageSize=20')).body.items || []).find((l) => l.batchCode === 'BATCH-002') || {};
+  const lotExpiryRecleared = lotB.id ? await call(`/inventory/lots/${lotB.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expiryDate: null }) }) : { status: 0, body: {} };
+  const report12m = await call('/dashboard/report?range=12m');
+  const purchaseReport12m = await call('/dashboard/purchase-report?range=12m');
 
   const lotBefore = (before.body.items || [])[0] || {};
   const lotAfter = (after.body.items || [])[0] || {};
@@ -301,12 +327,15 @@ async function main() {
     fulfillConsumed: lotFulfilled.totalQty === lotBefore.totalQty - 2 && lotFulfilled.reservedQty === (lotBefore.reservedQty || 0),
     orderCancelled: cancelled.body.status === 'cancelled',
     cancelReleased: lotCancelled.reservedQty === lotFulfilled.reservedQty && lotCancelled.availableQty === lotFulfilled.availableQty && lotCancelled.totalQty === lotFulfilled.totalQty,
+    reservationsListed: orderReservations.status === 200 && orderReservations.body.total >= 1 && (orderReservations.body.items || []).every((r) => r.orderId === id && r.status === 'consumed') && lotReservations.status === 200 && lotReservations.body.total >= 1,
     dashboardOverview: overview.status === 200 && overview.body.orderCount >= 2 && typeof overview.body.salesAmount === 'number' && (overview.body.trend7 || []).length === 7 && Array.isArray(overview.body.ranking) && Boolean(overview.body.firstSku && overview.body.firstSku.code),
     dashboardReport: report.status === 200 && report.body.range === '7d' && (report.body.buckets || []).length === 6 && (report.body.buckets || []).reduce((n, b) => n + b.amount, 0) > 0,
     dashboardFinance: financeSummary.status === 200 && ['receivable', 'payable', 'receivedThisMonth', 'paidThisMonth'].every((k) => typeof financeSummary.body[k] === 'number') && financeSummary.body.receivedThisMonth >= 39800,
     dashboardTodosPaged: todos.status === 200 && todos.body.total >= 2 && (todos.body.items || []).length <= 2,
     dashboardReceivablesPaged: receivables.status === 200 && receivables.body.total >= 1 && (receivables.body.items || []).length >= 1,
     dashboardPayablesPaged: payables.status === 200 && Array.isArray(payables.body.items),
+    receivableAgingShape: receivableAging.status === 200 && Array.isArray(receivableAging.body.items) && typeof receivableAging.body.total === 'number' && (receivableAging.body.items || []).every((r) => r.customerId && r.creditUsed && typeof r.creditUsed.amount === 'number' && r.receivableTotal && typeof r.receivableTotal.amount === 'number' && typeof r.overLimit === 'boolean' && typeof r.oldestDays === 'number' && r.buckets && ['within30', 'days31to60', 'days61to90', 'over90'].every((k) => r.buckets[k] && typeof r.buckets[k].amount === 'number')),
+    creditSummaryShape: creditSummary.status === 200 && creditSummary.body.customerId === cid && 'creditLimit' in creditSummary.body && creditSummary.body.creditUsed && typeof creditSummary.body.creditUsed.amount === 'number' && 'creditAvailable' in creditSummary.body && creditSummary.body.receivableTotal && typeof creditSummary.body.receivableTotal.amount === 'number' && typeof creditSummary.body.overLimit === 'boolean' && creditSummary.body.buckets && Array.isArray(creditSummary.body.orders),
     dashboardActivity: activity.status === 200 && Array.isArray(activity.body) && activity.body.length >= 2,
     dashboardMovementsPaged: movements.status === 200 && movements.body.total >= 1 && (movements.body.items || []).length <= 2,
     rmaListed: rmaList.status === 200 && Array.isArray(rmaList.body.items),
@@ -372,6 +401,15 @@ async function main() {
     excOverRejected: excOver.status === 409,
     importCustomers: importCustomers.body.created === 1 && (importCustomers.body.skipped || []).length === 1,
     importStocktakes: importStocktakes.body.created === 1 && (importStocktakes.body.errors || []).length === 1,
+    lotExpiryPatch: lotExpiryPatched.status === 200 && lotExpiryPatched.body.expiryDate === expirySoon,
+    lotExpiryTodo: todosExpiry.status === 200 && todosExpiry.body.total >= 1 && (todosExpiry.body.items || []).every((t) => t.type === 'expiry'),
+    lotExpiryCleared: lotExpiryCleared.status === 200 && lotExpiryCleared.body.expiryDate === null && lotExpiryRecleared.body.expiryDate === null,
+    lotExpiryMissing404: lotExpiryMissing.status === 404 && lotExpiryMissing.body.code === 'NOT_FOUND',
+    receiptExpiryMerged: poExpiryReceived.body.order && poExpiryReceived.body.order.status === 'received' && lotBAfterReceipt.expiryDate === expirySoon,
+    report12m: report12m.status === 200 && report12m.body.range === '12m' && (report12m.body.buckets || []).length === 12 && (report12m.body.buckets || []).every((b) => /^\d{4}-\d{2}$/.test(b.label)),
+    purchaseReport12m: purchaseReport12m.status === 200 && purchaseReport12m.body.range === '12m' && (purchaseReport12m.body.buckets || []).length === 12 && (purchaseReport12m.body.buckets || []).every((b) => /^\d{4}-\d{2}$/.test(b.label)),
+    reportCustomerRanking: Array.isArray(report.body.customerRanking) && report.body.customerRanking.every((r) => r.customerId && typeof r.name === 'string' && typeof r.orderCount === 'number' && typeof r.qty === 'number' && typeof r.amount === 'number' && (r.change === null || typeof r.change === 'number')),
+    reportExpiryOverview: report.body.expiryOverview && ['expiringLots', 'expiringQty', 'expiredLots', 'expiredQty', 'noExpiryLots'].every((k) => typeof report.body.expiryOverview[k] === 'number'),
   };
 
   console.log(JSON.stringify({ checks, sample: { orderTotal: created.body.total, reservedQty: lotAfter.reservedQty } }, null, 2));

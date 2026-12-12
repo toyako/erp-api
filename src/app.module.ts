@@ -8,8 +8,10 @@ import { ApprovalService } from './application/approval.service';
 import { ExchangeService } from './application/exchange.service';
 import { ImportService } from './application/import.service';
 import { CategoryService } from './application/category.service';
+import { CreditService } from './application/credit.service';
 import { CustomerService } from './application/customer.service';
 import { DashboardService } from './application/dashboard.service';
+import { InventoryService } from './application/inventory.service';
 import { InvoiceService } from './application/invoice.service';
 import { PaymentVoucherService } from './application/payment-voucher.service';
 import { PriceTierService } from './application/price-tier.service';
@@ -63,6 +65,8 @@ function createDatabase(): DatabasePort {
     ExchangeService,
     ImportService,
     DashboardService,
+    CreditService,
+    InventoryService,
     AuditInterceptor,
     AuthGuard,
     { provide: APP_GUARD, useClass: AuthGuard },
