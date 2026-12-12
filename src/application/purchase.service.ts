@@ -9,6 +9,7 @@ import type {
   PurchaseOrder,
   PurchaseOrderLine,
   ReceivePurchaseOrderRequest,
+  Role,
 } from '@erp/contracts';
 import { DatabasePort, DomainError } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
@@ -16,10 +17,15 @@ import { assertPurchaseTransition } from '../domain/purchase-state';
 import { resolveUnitPrice } from '../domain/pricing';
 import { resolveDefaultLocationCode } from '../domain/warehouse-location';
 import { TENANT_ID } from './sales.service';
+import { ApprovalService, type ApprovalActor } from './approval.service';
 
 @Injectable()
 export class PurchaseService {
-  constructor(private readonly db: DatabasePort) {}
+  private readonly approvals: ApprovalService;
+
+  constructor(private readonly db: DatabasePort) {
+    this.approvals = new ApprovalService(db);
+  }
 
   listPurchaseOrders(params: PageQueryParams) {
     return this.db.listPurchaseOrders(params);
@@ -75,46 +81,86 @@ export class PurchaseService {
     });
   }
 
+  /** 提交：draft → submitted；命中审批规则时同事务生成审批实例（未命中无实例） */
   async submitPurchaseOrder(id: string): Promise<PurchaseOrder> {
-    const order = await this.requirePurchaseOrder(id);
-    assertPurchaseTransition(order.status, 'submitted');
-    order.status = 'submitted';
-    await this.db.savePurchaseOrder(order);
-    return order;
+    return this.db.runInTransaction(async (tx) => {
+      const order = await this.requirePurchaseOrder(id, tx);
+      assertPurchaseTransition(order.status, 'submitted');
+      order.status = 'submitted';
+      await tx.savePurchaseOrder(order);
+      await this.approvals.ensureInstance(tx, 'purchase_order', order.id, order.orderNo, order.total);
+      return order;
+    });
   }
 
   /**
    * 审核通过：只允许 submitted → approved。
-   * 第 8 批审批流：有启用的采购单门槛规则、订单总额 ≥ 门槛、审批人无 admin 角色 → 403。
+   * 命中审批规则（提交时已建实例；存量 submitted 单无实例时懒建）→ 走审批引擎逐级审，
+   * 未到末级返回仍 submitted 的订单，末级通过才置 approved；未命中 → 原直达 approved。
+   * 签名兼容旧调用 (id, roles)；actor 缺省 username 取 roles[0] ?? 'system'，
+   * controller 传真实 username 与审批意见 comment。
    */
-  async approvePurchaseOrder(id: string, roles: string[] = []): Promise<PurchaseOrder> {
-    const order = await this.requirePurchaseOrder(id);
-    assertPurchaseTransition(order.status, 'approved');
-    const rules = await this.db.listApprovalRules();
-    const rule = rules.find((r) => r.docType === 'purchase_order' && r.enabled);
-    if (rule && order.total.amount >= rule.thresholdAmount.amount && !roles.includes('admin')) {
-      throw new DomainError(
-        'FORBIDDEN',
-        `订单金额 ¥${(order.total.amount / 100).toFixed(2)} ≥ ¥${(rule.thresholdAmount.amount / 100).toFixed(2)}，需管理员审批`,
-        403,
+  async approvePurchaseOrder(
+    id: string,
+    roles: string[] = [],
+    actor?: ApprovalActor,
+    comment?: string,
+  ): Promise<PurchaseOrder> {
+    // 存量 submitted 单懒建实例须先独立落库：若在主事务内建、随后 act 403 抛错，
+    // 实例会随回滚消失，管理员在待我审批里看不到这张单。
+    const existing = await this.requirePurchaseOrder(id);
+    if (existing.status === 'submitted') {
+      await this.db.runInTransaction((tx) =>
+        this.approvals.ensureInstance(tx, 'purchase_order', existing.id, existing.orderNo, existing.total),
       );
     }
-    order.status = 'approved';
-    await this.db.savePurchaseOrder(order);
-    return order;
+    return this.db.runInTransaction(async (tx) => {
+      const order = await this.requirePurchaseOrder(id, tx);
+      assertPurchaseTransition(order.status, 'approved');
+      const instance =
+        (await tx.findPendingApprovalInstance('purchase_order', order.id)) ??
+        (await this.approvals.ensureInstance(tx, 'purchase_order', order.id, order.orderNo, order.total));
+      if (!instance) {
+        order.status = 'approved';
+        await tx.savePurchaseOrder(order);
+        return order;
+      }
+      await this.approvals.act(tx, instance.id, resolveActor(roles, actor), {
+        status: 'approved',
+        ...(comment ? { comment } : {}),
+      });
+      return this.requirePurchaseOrder(id, tx);
+    });
   }
 
-  /** 驳回：原因必填（无原因 400），落库到 rejectReason；只允许 submitted → rejected */
-  async rejectPurchaseOrder(id: string, reason: string): Promise<PurchaseOrder> {
-    const order = await this.requirePurchaseOrder(id);
+  /**
+   * 驳回：原因必填（无原因 400），落库到 rejectReason；只允许 submitted → rejected。
+   * 有在途审批实例时走引擎驳回（须当前级审批人，记录落库）；无实例走原逻辑。
+   */
+  async rejectPurchaseOrder(
+    id: string,
+    reason: string,
+    actor?: ApprovalActor,
+  ): Promise<PurchaseOrder> {
     if (!reason?.trim()) {
       throw new DomainError('INVALID_STATE', '驳回原因不能为空', 400);
     }
-    assertPurchaseTransition(order.status, 'rejected');
-    order.status = 'rejected';
-    order.rejectReason = reason.trim();
-    await this.db.savePurchaseOrder(order);
-    return order;
+    return this.db.runInTransaction(async (tx) => {
+      const order = await this.requirePurchaseOrder(id, tx);
+      assertPurchaseTransition(order.status, 'rejected');
+      const instance = await tx.findPendingApprovalInstance('purchase_order', order.id);
+      if (instance) {
+        await this.approvals.act(tx, instance.id, resolveActor(actor?.roles ?? [], actor), {
+          status: 'rejected',
+          comment: reason.trim(),
+        });
+        return this.requirePurchaseOrder(id, tx);
+      }
+      order.status = 'rejected';
+      order.rejectReason = reason.trim();
+      await tx.savePurchaseOrder(order);
+      return order;
+    });
   }
 
   /**
@@ -207,17 +253,27 @@ export class PurchaseService {
     });
   }
 
+  /** 取消：同事务终止在途审批实例（置 cancelled） */
   async cancelPurchaseOrder(id: string): Promise<PurchaseOrder> {
-    const order = await this.requirePurchaseOrder(id);
-    assertPurchaseTransition(order.status, 'cancelled');
-    order.status = 'cancelled';
-    await this.db.savePurchaseOrder(order);
-    return order;
+    return this.db.runInTransaction(async (tx) => {
+      const order = await this.requirePurchaseOrder(id, tx);
+      assertPurchaseTransition(order.status, 'cancelled');
+      order.status = 'cancelled';
+      await tx.savePurchaseOrder(order);
+      await this.approvals.cancelPending(tx, 'purchase_order', order.id);
+      return order;
+    });
   }
 
-  private async requirePurchaseOrder(id: string): Promise<PurchaseOrder> {
-    const order = await this.db.findPurchaseOrder(id);
+  private async requirePurchaseOrder(id: string, db: DatabasePort = this.db): Promise<PurchaseOrder> {
+    const order = await db.findPurchaseOrder(id);
     if (!order) throw new DomainError('NOT_FOUND', `采购订单 ${id} 不存在`, 404);
     return order;
   }
+}
+
+/** 旧签名 (id, roles) 的 actor 兜底：username 取 roles[0] ?? 'system'，controller 传真实 actor 时以其为准 */
+function resolveActor(roles: string[], actor?: ApprovalActor): ApprovalActor {
+  if (actor) return actor;
+  return { username: roles[0] ?? 'system', roles: roles as Role[] };
 }

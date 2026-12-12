@@ -44,10 +44,10 @@ function permHandler(...keys: string[]) {
 }
 
 describe("权限目录（contracts 为唯一真源）", () => {
-  it("27 个 feature × 看/改两档 = 54 个 key，全部过 zod 校验", () => {
-    expect(PERMISSION_FEATURES.length).toBe(27)
-    expect(PERMISSION_KEYS.length).toBe(54)
-    expect(new Set(PERMISSION_FEATURES.map((f) => f.feature)).size).toBe(27)
+  it("28 个 feature × 看/改两档 = 56 个 key，全部过 zod 校验", () => {
+    expect(PERMISSION_FEATURES.length).toBe(28)
+    expect(PERMISSION_KEYS.length).toBe(56)
+    expect(new Set(PERMISSION_FEATURES.map((f) => f.feature)).size).toBe(28)
     for (const key of PERMISSION_KEYS) {
       expect(PermissionKeySchema.safeParse(key).success).toBe(true)
     }
@@ -64,15 +64,15 @@ describe("权限目录（contracts 为唯一真源）", () => {
 })
 
 describe("默认口径（DB 无行时走代码默认）", () => {
-  it("admin 全部 54 个；sales 看 25 改 24；readonly 只看 25 改 0", () => {
-    expect(DEFAULT_ROLE_PERMISSIONS.admin.length).toBe(54)
+  it("admin 全部 56 个；sales 看 26 改 25；readonly 只看 26 改 0", () => {
+    expect(DEFAULT_ROLE_PERMISSIONS.admin.length).toBe(56)
     const salesView = DEFAULT_ROLE_PERMISSIONS.sales.filter((k) => k.endsWith(":view"))
     const salesEdit = DEFAULT_ROLE_PERMISSIONS.sales.filter((k) => k.endsWith(":edit"))
-    expect(salesView.length).toBe(25)
-    expect(salesEdit.length).toBe(24)
+    expect(salesView.length).toBe(26)
+    expect(salesEdit.length).toBe(25)
     const readonlyView = DEFAULT_ROLE_PERMISSIONS.readonly.filter((k) => k.endsWith(":view"))
     const readonlyEdit = DEFAULT_ROLE_PERMISSIONS.readonly.filter((k) => k.endsWith(":edit"))
-    expect(readonlyView.length).toBe(25)
+    expect(readonlyView.length).toBe(26)
     expect(readonlyEdit.length).toBe(0)
   })
 
@@ -96,6 +96,10 @@ describe("默认口径（DB 无行时走代码默认）", () => {
     expect(DEFAULT_ROLE_PERMISSIONS.readonly).not.toContain("sales.quotations:edit")
     expect(DEFAULT_ROLE_PERMISSIONS.readonly).not.toContain("system.users:view")
     expect(DEFAULT_ROLE_PERMISSIONS.readonly).toContain("sales.orders:view")
+    expect(sales).toContain("workbench.approvals:view")
+    expect(sales).toContain("workbench.approvals:edit")
+    expect(DEFAULT_ROLE_PERMISSIONS.readonly).toContain("workbench.approvals:view")
+    expect(DEFAULT_ROLE_PERMISSIONS.readonly).not.toContain("workbench.approvals:edit")
   })
 
   it("edit 蕴含 view：展开后自动带上 view，未知 key 丢掉", () => {
@@ -109,18 +113,18 @@ describe("默认口径（DB 无行时走代码默认）", () => {
     const { permissions } = makeEnv()
     const sales = await permissions.getRolePermissions("sales")
     expect(sales.isDefault).toBe(true)
-    expect(sales.permissions.length).toBe(49)
+    expect(sales.permissions.length).toBe(51)
     const readonly = await permissions.getRolePermissions("readonly")
     expect(readonly.isDefault).toBe(true)
-    expect(readonly.permissions.length).toBe(25)
+    expect(readonly.permissions.length).toBe(26)
     const admin = await permissions.getRolePermissions("admin")
     expect(admin.isDefault).toBe(true)
-    expect(admin.permissions.length).toBe(54)
+    expect(admin.permissions.length).toBe(56)
   })
 })
 
 describe("DB 优先：改了就落库、立即生效", () => {
-  it("PUT 全量替换：只留 sales.orders:view，其余 53 个全收回；再 PUT 空数组全部收回", async () => {
+  it("PUT 全量替换：只留 sales.orders:view，其余 55 个全收回；再 PUT 空数组全部收回", async () => {
     const { permissions } = makeEnv()
     const saved = await permissions.saveRolePermissions("sales", ["sales.orders:view"])
     expect(saved.isDefault).toBe(false)
@@ -150,8 +154,8 @@ describe("DB 优先：改了就落库、立即生效", () => {
   it("多角色并集：sales + readonly 取并集，admin 在列即全部", async () => {
     const { permissions } = makeEnv()
     const both = await permissions.resolvePermissions(["sales", "readonly"])
-    expect(both.length).toBe(49)
-    expect(await permissions.resolvePermissions(["readonly", "admin"])).toHaveLength(54)
+    expect(both.length).toBe(51)
+    expect(await permissions.resolvePermissions(["readonly", "admin"])).toHaveLength(56)
   })
 })
 

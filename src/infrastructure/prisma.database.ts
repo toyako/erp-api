@@ -2,6 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type {
   Allocation,
+  ApprovalInstance,
+  ApprovalLevel,
+  ApprovalRecord,
   ApprovalRule,
   AuditEvent,
   AuditEventListQuery,
@@ -44,7 +47,13 @@ import type {
   Warehouse,
 } from '@erp/contracts';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { DatabasePort, type AllocationListQuery, type Page } from '../domain/ports';
+import {
+  DatabasePort,
+  type AllocationListQuery,
+  type ApprovalInstanceListQuery,
+  type ApprovalRecordListQuery,
+  type Page,
+} from '../domain/ports';
 
 type Client = PrismaClient | Prisma.TransactionClient;
 
@@ -110,6 +119,99 @@ type AllocationRow = {
   currency: string;
   createdAt: Date;
 };
+
+/** 审批三表行记录形状（照抄 AllocationRow 的做法，免得 stub 客户端下 row 落到 unknown） */
+type ApprovalInstanceRow = {
+  id: string;
+  tenantId: string;
+  ruleId: string | null;
+  docType: string;
+  docId: string;
+  docNo: string;
+  amount: number;
+  currency: string;
+  status: string;
+  currentLevel: number;
+  totalLevels: number;
+  levels: unknown;
+  createdAt: Date;
+  updatedAt: Date;
+  decidedAt: Date | null;
+};
+
+type ApprovalRecordRow = {
+  id: string;
+  tenantId: string;
+  instanceId: string;
+  docType: string;
+  docId: string;
+  level: number;
+  action: string;
+  actorUsername: string;
+  actorRoles: string[];
+  comment: string | null;
+  createdAt: Date;
+};
+
+/**
+ * levels Json 列解析兜底：非数组 / 空数组 / 元素形状不对时回落一级 approverRole
+ * （存量行迁移已回填默认一级 admin，这里再兜一层，免得脏数据把审批卡死）。
+ */
+function parseApprovalLevels(value: unknown, fallbackRole: string): ApprovalLevel[] {
+  if (Array.isArray(value)) {
+    const levels: ApprovalLevel[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== 'object') continue;
+      const raw = item as { approverRole?: unknown; permission?: unknown };
+      const level: ApprovalLevel = {
+        ...(typeof raw.approverRole === 'string'
+          ? { approverRole: raw.approverRole as ApprovalLevel['approverRole'] }
+          : {}),
+        ...(typeof raw.permission === 'string'
+          ? { permission: raw.permission as ApprovalLevel['permission'] }
+          : {}),
+      };
+      if (level.approverRole !== undefined || level.permission !== undefined) levels.push(level);
+    }
+    if (levels.length > 0) return levels;
+  }
+  return [{ approverRole: fallbackRole as ApprovalLevel['approverRole'] }];
+}
+
+function toApprovalInstance(row: ApprovalInstanceRow): ApprovalInstance {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    ruleId: row.ruleId,
+    docType: row.docType as ApprovalInstance['docType'],
+    docId: row.docId,
+    docNo: row.docNo,
+    amount: { amount: row.amount, currency: row.currency },
+    status: row.status as ApprovalInstance['status'],
+    currentLevel: row.currentLevel,
+    totalLevels: row.totalLevels,
+    levels: parseApprovalLevels(row.levels, 'admin'),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
+  };
+}
+
+function toApprovalRecord(row: ApprovalRecordRow): ApprovalRecord {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    instanceId: row.instanceId,
+    docType: row.docType as ApprovalRecord['docType'],
+    docId: row.docId,
+    level: row.level,
+    action: row.action as ApprovalRecord['action'],
+    actorUsername: row.actorUsername,
+    actorRoles: row.actorRoles as ApprovalRecord['actorRoles'],
+    comment: row.comment,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
 
 function toReceiptVoucher(row: ReceiptVoucherRow): ReceiptVoucher {
   return {
@@ -378,6 +480,7 @@ function toApprovalRule(row: {
   thresholdAmount: number;
   thresholdCurrency: string;
   approverRole: string;
+  levels?: unknown;
   enabled: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -388,6 +491,7 @@ function toApprovalRule(row: {
     docType: row.docType as ApprovalRule['docType'],
     thresholdAmount: { amount: row.thresholdAmount, currency: row.thresholdCurrency },
     approverRole: row.approverRole as ApprovalRule['approverRole'],
+    levels: parseApprovalLevels(row.levels, row.approverRole),
     enabled: row.enabled,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -1598,6 +1702,7 @@ export class PrismaDatabase extends DatabasePort {
         thresholdAmount: rule.thresholdAmount.amount,
         thresholdCurrency: rule.thresholdAmount.currency,
         approverRole: rule.approverRole,
+        levels: rule.levels,
         enabled: rule.enabled,
         createdAt: new Date(rule.createdAt),
         updatedAt: new Date(rule.updatedAt),
@@ -1605,9 +1710,105 @@ export class PrismaDatabase extends DatabasePort {
       update: {
         thresholdAmount: rule.thresholdAmount.amount,
         thresholdCurrency: rule.thresholdAmount.currency,
+        approverRole: rule.approverRole,
+        levels: rule.levels,
         enabled: rule.enabled,
         updatedAt: new Date(rule.updatedAt),
       },
+    });
+  }
+
+  async listApprovalInstances(params: PageQueryParams, query?: ApprovalInstanceListQuery) {
+    const where = {
+      ...(query?.docType ? { docType: query.docType } : {}),
+      ...(query?.docId ? { docId: query.docId } : {}),
+      ...(query?.status ? { status: query.status } : {}),
+    };
+    const [rows, total]: [ApprovalInstanceRow[], number] = await Promise.all([
+      this.client.approvalInstance.findMany({ where, orderBy: { createdAt: 'desc' }, ...pageArgs(params) }),
+      this.client.approvalInstance.count({ where }),
+    ]);
+    return toPage(rows.map(toApprovalInstance), total, params);
+  }
+
+  async findApprovalInstance(id: string) {
+    const row: ApprovalInstanceRow | null = await this.client.approvalInstance.findUnique({ where: { id } });
+    return row ? toApprovalInstance(row) : null;
+  }
+
+  async findPendingApprovalInstance(docType: ApprovalInstance['docType'], docId: string) {
+    const row: ApprovalInstanceRow | null = await this.client.approvalInstance.findFirst({
+      where: { docType, docId, status: 'pending' },
+      orderBy: { createdAt: 'desc' },
+    });
+    return row ? toApprovalInstance(row) : null;
+  }
+
+  async saveApprovalInstance(instance: ApprovalInstance) {
+    await this.client.approvalInstance.upsert({
+      where: { id: instance.id },
+      create: {
+        id: instance.id,
+        tenantId: instance.tenantId,
+        ruleId: instance.ruleId,
+        docType: instance.docType,
+        docId: instance.docId,
+        docNo: instance.docNo,
+        amount: instance.amount.amount,
+        currency: instance.amount.currency,
+        status: instance.status,
+        currentLevel: instance.currentLevel,
+        totalLevels: instance.totalLevels,
+        levels: instance.levels,
+        createdAt: new Date(instance.createdAt),
+        updatedAt: new Date(instance.updatedAt),
+        decidedAt: instance.decidedAt ? new Date(instance.decidedAt) : null,
+      },
+      update: {
+        status: instance.status,
+        currentLevel: instance.currentLevel,
+        totalLevels: instance.totalLevels,
+        levels: instance.levels,
+        updatedAt: new Date(instance.updatedAt),
+        decidedAt: instance.decidedAt ? new Date(instance.decidedAt) : null,
+      },
+    });
+  }
+
+  async listApprovalRecords(params: PageQueryParams, query?: ApprovalRecordListQuery) {
+    const where = {
+      ...(query?.instanceId ? { instanceId: query.instanceId } : {}),
+      ...(query?.docType ? { docType: query.docType } : {}),
+      ...(query?.docId ? { docId: query.docId } : {}),
+    };
+    const [rows, total]: [ApprovalRecordRow[], number] = await Promise.all([
+      this.client.approvalRecord.findMany({
+        where,
+        orderBy: [{ createdAt: 'asc' }, { level: 'asc' }],
+        ...pageArgs(params),
+      }),
+      this.client.approvalRecord.count({ where }),
+    ]);
+    return toPage(rows.map(toApprovalRecord), total, params);
+  }
+
+  async saveApprovalRecord(record: ApprovalRecord) {
+    await this.client.approvalRecord.upsert({
+      where: { id: record.id },
+      create: {
+        id: record.id,
+        tenantId: record.tenantId,
+        instanceId: record.instanceId,
+        docType: record.docType,
+        docId: record.docId,
+        level: record.level,
+        action: record.action,
+        actorUsername: record.actorUsername,
+        actorRoles: record.actorRoles,
+        comment: record.comment,
+        createdAt: new Date(record.createdAt),
+      },
+      update: {},
     });
   }
 

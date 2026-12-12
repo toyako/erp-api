@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Put, Query, Req, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  ApprovalListQuerySchema,
   AuditEventListQuerySchema,
   CreateApprovalRuleRequestSchema,
   CreateCategoryRequestSchema,
@@ -36,6 +37,7 @@ import {
   ReportQuerySchema,
   TodoListQuerySchema,
   TopupRequestSchema,
+  UpdateApprovalRequestSchema,
   UpdateApprovalRuleRequestSchema,
   UpdateCategoryRequestSchema,
   UpdateCustomerFollowupRequestSchema,
@@ -59,6 +61,7 @@ import {
   UpdateStocktakeRequestSchema,
   UpdateSupplierRequestSchema,
   UpdateTransferRequestSchema,
+  type ApprovalListQuery,
   type AuditEventListQuery,
   type CreateApprovalRuleRequest,
   type CreateCategoryRequest,
@@ -95,6 +98,7 @@ import {
   type Supplier,
   type TodoListQuery,
   type TopupRequest,
+  type UpdateApprovalRequest,
   type UpdateApprovalRuleRequest,
   type UpdateCategoryRequest,
   type UpdateCustomerFollowupRequest,
@@ -123,6 +127,7 @@ import { IamService } from '../../application/iam.service';
 import { PermissionService } from '../../application/permission.service';
 import { QuotationService } from '../../application/quotation.service';
 import { ApprovalRuleService } from '../../application/approval-rule.service';
+import { ApprovalService, type ApprovalActor } from '../../application/approval.service';
 import { CategoryService } from '../../application/category.service';
 import { CustomerService } from '../../application/customer.service';
 import { DashboardService } from '../../application/dashboard.service';
@@ -171,6 +176,8 @@ export class ErpController {
     private readonly importer: ImportService,
     private readonly dashboard: DashboardService,
     private readonly db: DatabasePort,
+    // 追加在末尾：旧测试手工按位置构造 controller，插中间会错位；缺省时自建（与各 service 同款）
+    private readonly approvals: ApprovalService = new ApprovalService(db),
   ) {}
 
   @Public()
@@ -318,8 +325,9 @@ export class ErpController {
   updatePaymentVoucher(
     @Param('id') id: string,
     @Body(new ZodValidationPipe(UpdatePaymentVoucherRequestSchema)) body: UpdatePaymentVoucherRequest,
+    @Req() req?: { user?: { username?: string; roles?: string[] } },
   ) {
-    return this.payments.updatePaymentVoucher(id, body);
+    return this.payments.updatePaymentVoucher(id, body, actorOf(req));
   }
 
   @RequirePermission('system.users:view', 'system.approval-rules:view', 'system.permissions:view')
@@ -520,15 +528,15 @@ export class ErpController {
   updatePurchaseOrder(
     @Param('id') id: string,
     @Body(new ZodValidationPipe(UpdatePurchaseOrderRequestSchema)) body: UpdatePurchaseOrderRequest,
-    @Req() req: { user?: { roles?: string[] } },
+    @Req() req?: { user?: { username?: string; roles?: string[] } },
   ) {
     switch (body.status) {
       case 'submitted':
         return this.purchase.submitPurchaseOrder(id);
       case 'approved':
-        return this.purchase.approvePurchaseOrder(id, req.user?.roles ?? []);
+        return this.purchase.approvePurchaseOrder(id, req?.user?.roles ?? [], actorOf(req), body.comment);
       case 'rejected':
-        return this.purchase.rejectPurchaseOrder(id, body.reason!);
+        return this.purchase.rejectPurchaseOrder(id, body.reason!, actorOf(req));
       case 'cancelled':
         return this.purchase.cancelPurchaseOrder(id);
     }
@@ -847,6 +855,7 @@ export class ErpController {
   async updateOrder(
     @Param('id') id: string,
     @Body(new ZodValidationPipe(UpdateOrderRequestSchema)) body: UpdateOrderRequest,
+    @Req() req?: { user?: { username?: string; roles?: string[] } },
   ) {
     if (body.status === 'confirmed') {
       const current = await this.db.findOrder(id);
@@ -856,7 +865,7 @@ export class ErpController {
     }
     switch (body.status) {
       case 'confirmed':
-        return this.sales.confirmOrder(id);
+        return this.sales.confirmOrder(id, actorOf(req));
       case 'fulfilled':
         return this.sales.fulfillOrder(id);
       case 'cancelled': {
@@ -999,6 +1008,45 @@ export class ErpController {
     @Body(new ZodValidationPipe(CreateApprovalRuleRequestSchema)) body: CreateApprovalRuleRequest,
   ) {
     return this.approvalRule.createApprovalRule(body);
+  }
+
+  /**
+   * 待我审批（审批实例）：列表 / 详情 / 记录时间线 / PATCH 通过或驳回（RESTful，零动作端点）。
+   * mine=true 只看当前登录账号能审的当前级。
+   */
+  @RequirePermission('workbench.approvals:view')
+  @Get('approvals')
+  async listApprovals(
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+    @Query(new ZodValidationPipe(ApprovalListQuerySchema)) filter: ApprovalListQuery,
+    @Req() req?: { user?: { username?: string; roles?: string[] } },
+  ) {
+    return this.approvals.listForActor(actorOf(req), filter, query);
+  }
+
+  @RequirePermission('workbench.approvals:view')
+  @Get('approvals/:id')
+  async getApproval(@Param('id') id: string) {
+    return this.approvals.getInstance(id);
+  }
+
+  @RequirePermission('workbench.approvals:view')
+  @Get('approvals/:id/records')
+  async listApprovalRecords(
+    @Param('id') id: string,
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+  ) {
+    return this.approvals.listRecords(id, query);
+  }
+
+  @RequirePermission('workbench.approvals:edit')
+  @Patch('approvals/:id')
+  updateApproval(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateApprovalRequestSchema)) body: UpdateApprovalRequest,
+    @Req() req?: { user?: { username?: string; roles?: string[] } },
+  ) {
+    return this.approvals.updateApproval(id, actorOf(req), body);
   }
 
   /** 换货单（第 8 批）：退一个 SKU、换入另一个 SKU */
@@ -1257,4 +1305,12 @@ export class ErpController {
   ) {
     return this.db.listAuditEvents(query);
   }
+}
+
+/** req.user（auth.guard 写入 username + roles）→ 审批 actor */
+function actorOf(req?: { user?: { username?: string; roles?: string[] } }): ApprovalActor {
+  return {
+    username: req?.user?.username ?? 'system',
+    roles: (req?.user?.roles ?? []) as Role[],
+  };
 }

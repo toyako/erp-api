@@ -496,7 +496,9 @@ model Stocktake {
   @@map("stocktakes")
 }
 
-/// 审批规则：v1 只有采购单门槛一条；订单总额 ≥ 门槛时须由 approverRole 审批
+/// 审批规则：每种单据一条（采购单 / 销售订单 / 付款单）；单据金额 ≥ 门槛时命中，
+/// 按 levels（Json 数组，每级 {approverRole?, permission?}）顺序逐级审批。
+/// approverRole 为兼容旧字段：取最后一级角色（无角色时 admin），新逻辑以 levels 为准。
 model ApprovalRule {
   id                String   @id @default(uuid())
   tenantId          String   @map("tenant_id")
@@ -504,12 +506,56 @@ model ApprovalRule {
   thresholdAmount   Int      @map("threshold_amount")
   thresholdCurrency String   @default("CNY") @db.Char(3) @map("threshold_currency")
   approverRole      String   @default("admin") @map("approver_role")
+  levels            Json     @default("[{\"approverRole\":\"admin\"}]")
   enabled           Boolean  @default(true)
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @default(now()) @map("updated_at")
 
   @@unique([tenantId, docType])
   @@map("approval_rules")
+}
+
+/// 审批实例：单据命中规则进入审批时生成，levels 为生成时的规则快照（改规则不影响在途审批）。
+/// currentLevel 为当前待审级（1 起），全部通过后等于 totalLevels；同一单据同时至多一个 pending。
+model ApprovalInstance {
+  id           String    @id @default(uuid())
+  tenantId     String    @map("tenant_id")
+  ruleId       String?   @map("rule_id")
+  docType      String    @map("doc_type")
+  docId        String    @map("doc_id")
+  docNo        String    @map("doc_no")
+  amount       Int
+  currency     String    @db.Char(3)
+  status       String
+  currentLevel Int       @map("current_level")
+  totalLevels  Int       @map("total_levels")
+  levels       Json
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @default(now()) @map("updated_at")
+  decidedAt    DateTime? @map("decided_at")
+
+  @@index([docType, docId])
+  @@index([tenantId, status])
+  @@map("approval_instances")
+}
+
+/// 审批记录：每一次通过 / 驳回落一条（谁、何时、第几级、意见），只增不改
+model ApprovalRecord {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  instanceId    String   @map("instance_id")
+  docType       String   @map("doc_type")
+  docId         String   @map("doc_id")
+  level         Int
+  action        String
+  actorUsername String   @map("actor_username")
+  actorRoles    String[] @map("actor_roles")
+  comment       String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([instanceId])
+  @@index([docType, docId])
+  @@map("approval_records")
 }
 
 /// 角色权限：按行存授权；某角色一行都没有时走代码默认（见 permission.service.ts）

@@ -192,7 +192,7 @@ async function main() {
   await prisma.approvalRule.upsert({
     where: { id: '00000000-0000-4000-8000-000000000701' },
     update: {},
-    create: { id: '00000000-0000-4000-8000-000000000701', tenantId: TENANT, docType: 'purchase_order', thresholdAmount: 1000000, thresholdCurrency: 'CNY', approverRole: 'admin', enabled: true },
+    create: { id: '00000000-0000-4000-8000-000000000701', tenantId: TENANT, docType: 'purchase_order', thresholdAmount: 1000000, thresholdCurrency: 'CNY', approverRole: 'admin', levels: [{ approverRole: 'admin' }], enabled: true },
   });
 
   // 两单关联客户：订单是运行期经接口建的（seed 从不建单），库里有才挂上去，没有就是 no-op

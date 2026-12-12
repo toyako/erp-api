@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type {
   Allocation,
+  ApprovalInstance,
+  ApprovalRecord,
   ApprovalRule,
   AuditEvent,
   AuditEventListQuery,
@@ -39,7 +41,13 @@ import type {
   Warehouse,
 } from '@erp/contracts';
 import { DEFAULT_LOCATION } from '@erp/contracts';
-import { DatabasePort, type AllocationListQuery, type Page } from '../domain/ports';
+import {
+  DatabasePort,
+  type AllocationListQuery,
+  type ApprovalInstanceListQuery,
+  type ApprovalRecordListQuery,
+  type Page,
+} from '../domain/ports';
 import { TENANT_ID } from '../application/sales.service';
 
 interface State {
@@ -71,6 +79,8 @@ interface State {
   transfers: Transfer[];
   stocktakes: Stocktake[];
   approvalRules: ApprovalRule[];
+  approvalInstances: ApprovalInstance[];
+  approvalRecords: ApprovalRecord[];
   rolePermissions: RolePermission[];
   auditEvents: AuditEvent[];
 }
@@ -135,7 +145,7 @@ function seed(): State {
   ];
   /** 演示审批规则：与 Prisma 迁移种子同口径（采购单 ≥ ¥10,000 需管理员审批） */
   const approvalRules: ApprovalRule[] = [
-    { id: '00000000-0000-4000-8000-000000000701', tenantId: TENANT_ID, docType: 'purchase_order', thresholdAmount: { amount: 1000000, currency: 'CNY' }, approverRole: 'admin', enabled: true, createdAt: '2026-11-16T00:00:00.000Z', updatedAt: '2026-11-16T00:00:00.000Z' },
+    { id: '00000000-0000-4000-8000-000000000701', tenantId: TENANT_ID, docType: 'purchase_order', thresholdAmount: { amount: 1000000, currency: 'CNY' }, approverRole: 'admin', levels: [{ approverRole: 'admin' }], enabled: true, createdAt: '2026-11-16T00:00:00.000Z', updatedAt: '2026-11-16T00:00:00.000Z' },
   ];
   return {
     credentials: { admin: 'demo1234', sales: 'demo1234', viewer: 'demo1234' },
@@ -166,6 +176,8 @@ function seed(): State {
     transfers,
     stocktakes,
     approvalRules,
+    approvalInstances: [],
+    approvalRecords: [],
     rolePermissions: [],
     auditEvents: [],
   };
@@ -175,6 +187,27 @@ function seed(): State {
 function pageOf<T>(all: T[], params: PageQueryParams): Page<T> {
   const start = (params.page - 1) * params.pageSize;
   return { items: all.slice(start, start + params.pageSize), total: all.length, page: params.page, pageSize: params.pageSize };
+}
+
+/** 审批三表的深拷贝（levels / amount / actorRoles 都是嵌套结构，浅拷贝会串改内部状态） */
+function copyApprovalRule(rule: ApprovalRule): ApprovalRule {
+  return {
+    ...rule,
+    thresholdAmount: { ...rule.thresholdAmount },
+    levels: rule.levels.map((l) => ({ ...l })),
+  };
+}
+
+function copyApprovalInstance(instance: ApprovalInstance): ApprovalInstance {
+  return {
+    ...instance,
+    amount: { ...instance.amount },
+    levels: instance.levels.map((l) => ({ ...l })),
+  };
+}
+
+function copyApprovalRecord(record: ApprovalRecord): ApprovalRecord {
+  return { ...record, actorRoles: [...record.actorRoles] };
 }
 
 /** 演示适配器：无外部依赖，可离线运行；生产适配器用 Prisma 实现同一端口 */
@@ -527,19 +560,69 @@ export class InMemoryDatabase extends DatabasePort {
   }
 
   async listApprovalRules() {
-    return [...this.state.approvalRules].map((r) => ({ ...r, thresholdAmount: { ...r.thresholdAmount } }));
+    return [...this.state.approvalRules].map(copyApprovalRule);
   }
 
   async findApprovalRule(id: string) {
     const found = this.state.approvalRules.find((r) => r.id === id);
-    return found ? { ...found, thresholdAmount: { ...found.thresholdAmount } } : null;
+    return found ? copyApprovalRule(found) : null;
   }
 
   async saveApprovalRule(rule: ApprovalRule) {
     const i = this.state.approvalRules.findIndex((r) => r.id === rule.id);
-    const copy = { ...rule, thresholdAmount: { ...rule.thresholdAmount } };
+    const copy = copyApprovalRule(rule);
     if (i >= 0) this.state.approvalRules[i] = copy;
     else this.state.approvalRules.push(copy);
+  }
+
+  async listApprovalInstances(params: PageQueryParams, query?: ApprovalInstanceListQuery) {
+    const filtered = this.state.approvalInstances.filter((i) => {
+      if (query?.docType && i.docType !== query.docType) return false;
+      if (query?.docId && i.docId !== query.docId) return false;
+      if (query?.status && i.status !== query.status) return false;
+      return true;
+    });
+    const sorted = [...filtered].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pageOf(sorted.map(copyApprovalInstance), params);
+  }
+
+  async findApprovalInstance(id: string) {
+    const found = this.state.approvalInstances.find((i) => i.id === id);
+    return found ? copyApprovalInstance(found) : null;
+  }
+
+  async findPendingApprovalInstance(docType: ApprovalInstance['docType'], docId: string) {
+    const found = this.state.approvalInstances.find(
+      (i) => i.docType === docType && i.docId === docId && i.status === 'pending',
+    );
+    return found ? copyApprovalInstance(found) : null;
+  }
+
+  async saveApprovalInstance(instance: ApprovalInstance) {
+    const i = this.state.approvalInstances.findIndex((x) => x.id === instance.id);
+    const copy = copyApprovalInstance(instance);
+    if (i >= 0) this.state.approvalInstances[i] = copy;
+    else this.state.approvalInstances.push(copy);
+  }
+
+  async listApprovalRecords(params: PageQueryParams, query?: ApprovalRecordListQuery) {
+    const filtered = this.state.approvalRecords.filter((r) => {
+      if (query?.instanceId && r.instanceId !== query.instanceId) return false;
+      if (query?.docType && r.docType !== query.docType) return false;
+      if (query?.docId && r.docId !== query.docId) return false;
+      return true;
+    });
+    const sorted = [...filtered].sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.level - b.level,
+    );
+    return pageOf(sorted.map(copyApprovalRecord), params);
+  }
+
+  async saveApprovalRecord(record: ApprovalRecord) {
+    const i = this.state.approvalRecords.findIndex((r) => r.id === record.id);
+    const copy = copyApprovalRecord(record);
+    if (i >= 0) this.state.approvalRecords[i] = copy;
+    else this.state.approvalRecords.push(copy);
   }
 
   async listRolePermissions(role: Role) {

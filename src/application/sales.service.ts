@@ -12,12 +12,17 @@ import { nextDocNo } from '../domain/doc-no';
 import { deductReservedForOrder } from '../domain/fulfill';
 import { resolveUnitPrice } from '../domain/pricing';
 import { assertTransition } from '../domain/order-state';
+import { ApprovalService, type ApprovalActor } from './approval.service';
 
 export const TENANT_ID = '00000000-0000-4000-8000-000000000001';
 
 @Injectable()
 export class SalesService {
-  constructor(private readonly db: DatabasePort) {}
+  private readonly approvals: ApprovalService;
+
+  constructor(private readonly db: DatabasePort) {
+    this.approvals = new ApprovalService(db);
+  }
 
   listOrders(params: PageQueryParams) {
     return this.db.listOrders(params);
@@ -97,13 +102,29 @@ export class SalesService {
     });
   }
 
-  /** 草稿单确认：draft -> confirmed，库存已在建单时占用，此处只改状态 */
-  async confirmOrder(id: string): Promise<SalesOrder> {
-    const order = await this.requireOrder(id);
-    assertTransition(order.status, 'confirmed');
-    order.status = 'confirmed';
-    await this.db.saveOrder(order);
-    return order;
+  /**
+   * 草稿单确认：draft -> confirmed，库存已在建单时占用，此处只改状态。
+   * 命中销售订单审批规则时只生成审批实例、返回仍 draft 的订单（审批中，不确认），
+   * 全部通过后由 ApprovalService 推进到 confirmed；未命中走原确认。
+   * actor 为发起人（controller 传真实账号），发起本身不落审批记录。
+   */
+  async confirmOrder(id: string, actor?: ApprovalActor): Promise<SalesOrder> {
+    void actor;
+    return this.db.runInTransaction(async (tx) => {
+      const order = await this.requireOrder(id, tx);
+      assertTransition(order.status, 'confirmed');
+      const instance = await this.approvals.ensureInstance(
+        tx,
+        'sales_order',
+        order.id,
+        order.orderNo,
+        order.total,
+      );
+      if (instance) return order;
+      order.status = 'confirmed';
+      await tx.saveOrder(order);
+      return order;
+    });
   }
 
   /** 取消：仅 draft / confirmed 可取消（ORDER_TRANSITIONS 已定义），paid 不可；取消释放占用库存回可用量，总量不变（整单同一事务） */
@@ -122,12 +143,13 @@ export class SalesService {
       }
       order.status = 'cancelled';
       await tx.saveOrder(order);
+      await this.approvals.cancelPending(tx, 'sales_order', order.id);
       return order;
     });
   }
 
-  private async requireOrder(id: string): Promise<SalesOrder> {
-    const order = await this.db.findOrder(id);
+  private async requireOrder(id: string, db: DatabasePort = this.db): Promise<SalesOrder> {
+    const order = await db.findOrder(id);
     if (!order) throw new DomainError('NOT_FOUND', `订单 ${id} 不存在`, 404);
     return order;
   }

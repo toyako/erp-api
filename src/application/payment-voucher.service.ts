@@ -13,6 +13,7 @@ import { nextDocNo } from '../domain/doc-no';
 import { allocatedSum, remainingDue } from '../domain/finance';
 import { assertPaymentVoucherTransition } from '../domain/payment-voucher-state';
 import { TENANT_ID } from './sales.service';
+import { ApprovalService, type ApprovalActor } from './approval.service';
 
 /**
  * 采购订单可核销的状态：已提交 / 已审核 / 部分入库 / 已入库。
@@ -28,7 +29,11 @@ const ALLOCATABLE_PURCHASE_STATUSES: readonly PurchaseOrder['status'][] = [
 
 @Injectable()
 export class PaymentVoucherService {
-  constructor(private readonly db: DatabasePort) {}
+  private readonly approvals: ApprovalService;
+
+  constructor(private readonly db: DatabasePort) {
+    this.approvals = new ApprovalService(db);
+  }
 
   async listPaymentVouchers(params: PageQueryParams): Promise<Page<PaymentVoucher>> {
     const page = await this.db.listPaymentVouchers(params);
@@ -102,14 +107,47 @@ export class PaymentVoucherService {
   async updatePaymentVoucher(
     id: string,
     input: UpdatePaymentVoucherRequest,
+    actor?: ApprovalActor,
   ): Promise<PaymentVoucher> {
+    void actor;
     if (input.status === 'voided' && input.allocation) {
       throw new DomainError('INVALID_STATE', '作废不能同时核销', 409);
     }
+    // 确认 + 核销同带且命中审批规则：先把审批实例发起并落库，再 409 引导先完成审批再核销
+    // （若在主事务内抛错，实例会随回滚消失，审批人无单可审）。
+    if (input.status === 'confirmed' && input.allocation) {
+      const voucher = await this.requirePaymentVoucher(id);
+      if (voucher.status === 'draft') {
+        const instance = await this.db.runInTransaction((tx) =>
+          this.approvals.ensureInstance(tx, 'payment_voucher', voucher.id, voucher.paymentNo, voucher.amount),
+        );
+        if (instance) {
+          throw new DomainError(
+            'INVALID_STATE',
+            `付款单 ${voucher.paymentNo} 金额命中审批规则，已发起审批，请先完成审批再核销`,
+            409,
+          );
+        }
+      }
+    }
     return this.db.runInTransaction(async (tx) => {
       let voucher = await this.requirePaymentVoucherTx(tx, id);
-      if (input.status === 'confirmed') voucher = await this.confirmInTransaction(tx, voucher);
-      else if (input.status === 'voided') voucher = await this.voidInTransaction(tx, voucher);
+      if (input.status === 'confirmed') {
+        // 命中审批规则：只生成实例、返回仍 draft（审批中）；全部通过后由引擎确认 + 自动核销。
+        // 未命中走原确认（confirmInTransaction）。
+        assertPaymentVoucherTransition(voucher.status, 'confirmed');
+        const instance = await this.approvals.ensureInstance(
+          tx,
+          'payment_voucher',
+          voucher.id,
+          voucher.paymentNo,
+          voucher.amount,
+        );
+        if (!instance) voucher = await this.confirmInTransaction(tx, voucher);
+      } else if (input.status === 'voided') {
+        voucher = await this.voidInTransaction(tx, voucher);
+        await this.approvals.cancelPending(tx, 'payment_voucher', voucher.id);
+      }
       if (input.allocation) voucher = await this.allocateInTransaction(tx, voucher, input.allocation);
       return this.withAllocated(tx, voucher);
     });

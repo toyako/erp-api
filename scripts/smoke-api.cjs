@@ -365,7 +365,7 @@ async function main() {
     warehouseCreated: whCreated.status === 201 && whCreated.body.code === 'SMOKE-WH',
     warehouseDisableRejected: whDisableMain.status === 409,
     skuCostCleared: skuCostCleared.body.cost === null,
-    approvalRuleSeeded: Array.isArray(approvalRules.body) && approvalRules.body.length === 1 && approvalRule.thresholdAmount && approvalRule.thresholdAmount.amount === 1000000 && approvalRule.enabled === true,
+    approvalRuleSeeded: Array.isArray(approvalRules.body) && approvalRules.body.length === 1 && approvalRule.thresholdAmount && approvalRule.thresholdAmount.amount === 1000000 && approvalRule.enabled === true && Array.isArray(approvalRule.levels) && approvalRule.levels.length === 1 && approvalRule.levels[0].approverRole === 'admin',
     approvalRulePatched: approvalPatched.body && approvalPatched.body.thresholdAmount && approvalPatched.body.thresholdAmount.amount === 1000000,
     excCreated: excCreated.status === 201 && excCreated.body.diffAmount && excCreated.body.diffAmount.amount === 12000 && excCreated.body.status === 'requested',
     excFlow: excApproved.body.status === 'approved' && excReceived.body.status === 'received' && excDone.body.status === 'exchanged',

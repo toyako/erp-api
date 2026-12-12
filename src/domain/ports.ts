@@ -1,5 +1,7 @@
 import type {
   Allocation,
+  ApprovalInstance,
+  ApprovalRecord,
   ApprovalRule,
   AuditEvent,
   AuditEventListQuery,
@@ -45,6 +47,20 @@ export type AllocationListQuery = {
   orderId?: string;
   /** 按 createdAt 排序：'desc'（缺省，既有习惯）/ 'asc'（嵌套核销明细用，先核销的在前） */
   order?: 'asc' | 'desc';
+};
+
+/** 审批实例列表过滤：mine（待我审批）不在仓储层过滤，由 ApprovalService 按当前级审批人判定 */
+export type ApprovalInstanceListQuery = {
+  docType?: ApprovalInstance['docType'];
+  docId?: string;
+  status?: ApprovalInstance['status'];
+};
+
+/** 审批记录列表过滤：按实例（详情时间线）或按单据查 */
+export type ApprovalRecordListQuery = {
+  instanceId?: string;
+  docType?: ApprovalRecord['docType'];
+  docId?: string;
 };
 
 export type DomainErrorCode =
@@ -174,10 +190,19 @@ export abstract class DatabasePort {
   abstract listStocktakes(params: PageQueryParams): Promise<Page<Stocktake>>;
   abstract findStocktake(id: string): Promise<Stocktake | null>;
   abstract saveStocktake(stocktake: Stocktake): Promise<void>;
-  /** 审批规则：v1 只有采购单门槛一条 */
+  /** 审批规则：每种单据一条（采购单 / 销售订单 / 付款单），levels 为多级审批人 */
   abstract listApprovalRules(): Promise<ApprovalRule[]>;
   abstract findApprovalRule(id: string): Promise<ApprovalRule | null>;
   abstract saveApprovalRule(rule: ApprovalRule): Promise<void>;
+  /** 审批实例：单据命中规则时生成，levels 为生成时快照；列表按 createdAt 倒序 */
+  abstract listApprovalInstances(params: PageQueryParams, query?: ApprovalInstanceListQuery): Promise<Page<ApprovalInstance>>;
+  abstract findApprovalInstance(id: string): Promise<ApprovalInstance | null>;
+  /** 某单据当前在途（pending）的审批实例，无则 null；同一单据同时至多一个 */
+  abstract findPendingApprovalInstance(docType: ApprovalInstance['docType'], docId: string): Promise<ApprovalInstance | null>;
+  abstract saveApprovalInstance(instance: ApprovalInstance): Promise<void>;
+  /** 审批记录：只增不改；按 createdAt / level 升序（时间线，先审的在前） */
+  abstract listApprovalRecords(params: PageQueryParams, query?: ApprovalRecordListQuery): Promise<Page<ApprovalRecord>>;
+  abstract saveApprovalRecord(record: ApprovalRecord): Promise<void>;
   /** 角色权限：某角色一行都没有 = 走代码默认；save 全量替换该角色的所有行 */
   abstract listRolePermissions(role: Role): Promise<RolePermission[]>;
   abstract saveRolePermissions(role: Role, rows: RolePermission[]): Promise<void>;

@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { IamService } from './application/iam.service';
 import { PermissionService } from './application/permission.service';
 import { ApprovalRuleService } from './application/approval-rule.service';
+import { ApprovalService } from './application/approval.service';
 import { ExchangeService } from './application/exchange.service';
 import { ImportService } from './application/import.service';
 import { CategoryService } from './application/category.service';
@@ -58,6 +59,7 @@ function createDatabase(): DatabasePort {
     TransferService,
     StocktakeService,
     ApprovalRuleService,
+    ApprovalService,
     ExchangeService,
     ImportService,
     DashboardService,
