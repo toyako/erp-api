@@ -10,6 +10,7 @@ import type {
 } from '@erp/contracts';
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
+import { allocatableLots } from '../domain/expiry';
 import { assertExchangeTransition } from '../domain/exchange-state';
 import { resolveDefaultLocationCode } from '../domain/warehouse-location';
 import { TENANT_ID } from './sales.service';
@@ -109,7 +110,8 @@ export class ExchangeService {
 
   /**
    * 收货：退货腿回补库存，与退货 receive 同款——最早批次加数，无批次新建
-   * （batchCode=换货单号，默认主仓）；整单同一事务。
+   * （batchCode=换货单号，默认主仓）；退货无到期日入参，新建批次效期为 null
+   * （无期限），合并既有批次不改其效期；整单同一事务。
    */
   async receiveExchange(id: string): Promise<Exchange> {
     return this.db.runInTransaction(async (tx) => {
@@ -131,6 +133,7 @@ export class ExchangeService {
           availableQty: exchange.returnQty,
           reservedQty: 0,
           totalQty: exchange.returnQty,
+          expiryDate: null,
         });
       }
       exchange.status = 'received';
@@ -141,25 +144,34 @@ export class ExchangeService {
   }
 
   /**
-   * 完成换货：换入 SKU 从库存扣数（未被占用的量：总量与可用量同减）；
-   * 库存不足 409；整单同一事务。
+   * 完成换货：换入 SKU 从库存扣数（未被占用的量：总量与可用量同减），
+   * 按 FEFO 序逐批扣（到期早的先出、无期限最后），过期批次跳过不可换出；
+   * 非过期可用总量不足 409；整单同一事务。
    */
   async completeExchange(id: string): Promise<Exchange> {
     return this.db.runInTransaction(async (tx) => {
       const exchange = await tx.findExchange(id);
       if (!exchange) throw new DomainError('NOT_FOUND', `换货单 ${id} 不存在`, 404);
       assertExchangeTransition(exchange.status, 'exchanged');
-      const lot = await tx.findLotBySku(exchange.exchangeSkuId);
-      if (!lot || lot.availableQty < exchange.exchangeQty) {
+      const lots = allocatableLots(await tx.listLotsBySku(exchange.exchangeSkuId));
+      const totalAvailable = lots.reduce((sum, lot) => sum + lot.availableQty, 0);
+      if (totalAvailable < exchange.exchangeQty) {
         throw new DomainError(
           'INSUFFICIENT_STOCK',
-          `换入 SKU 库存不足（可用 ${lot?.availableQty ?? 0} 件，需 ${exchange.exchangeQty} 件）`,
+          `换入 SKU 库存不足（可用 ${totalAvailable} 件，需 ${exchange.exchangeQty} 件）`,
           409,
         );
       }
-      lot.totalQty -= exchange.exchangeQty;
-      lot.availableQty = lot.totalQty - lot.reservedQty;
-      await tx.saveLot(lot);
+      let remaining = exchange.exchangeQty;
+      for (const lot of lots) {
+        if (remaining <= 0) break;
+        const taken = Math.min(lot.availableQty, remaining);
+        if (taken <= 0) continue;
+        lot.totalQty -= taken;
+        lot.availableQty = lot.totalQty - lot.reservedQty;
+        await tx.saveLot(lot);
+        remaining -= taken;
+      }
       exchange.status = 'exchanged';
       exchange.exchangedAt = new Date().toISOString();
       await tx.saveExchange(exchange);

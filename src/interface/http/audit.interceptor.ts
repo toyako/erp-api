@@ -15,7 +15,7 @@ import { TENANT_ID } from '../../application/sales.service';
  * - targetType 从 path 首段推导：purchase/orders → 'purchase-orders'、
  *   sales/orders → 'sales-orders'，其余取首段。
  * - targetId 优先取响应体的业务单号（rmaNo / transferNo / stocktakeNo /
- *   orderNo / code），取不到时取 id，再取不到为 null——操作日志的
+ *   orderNo / batchCode / code），取不到时取 id，再取不到为 null——操作日志的
  *   “单据号”列直接显示它，不应显示内部 UUID。
  * - targetId 从响应体 id 取；detail 为请求体摘要（JSON 字符串，截断 500 字，
  *   password 类字段递归脱敏为 ***）。
@@ -57,11 +57,11 @@ function entityOf(path: string): string {
   return seg[0] ?? 'unknown';
 }
 
-/** 业务单号：响应体里的 rmaNo / transferNo / stocktakeNo / orderNo / code，取不到时退回 id */
+/** 业务单号：响应体里的 rmaNo / transferNo / stocktakeNo / orderNo / batchCode / code，取不到时退回 id */
 function docNoOf(data: unknown): string | null {
   if (data && typeof data === 'object') {
     const body = data as Record<string, unknown>;
-    for (const key of ['rmaNo', 'transferNo', 'stocktakeNo', 'orderNo', 'code']) {
+    for (const key of ['rmaNo', 'transferNo', 'stocktakeNo', 'orderNo', 'batchCode', 'code']) {
       if (typeof body[key] === 'string' && (body[key] as string).trim()) return body[key] as string;
     }
     if (typeof body.id === 'string' && (body.id as string).trim()) return body.id as string;

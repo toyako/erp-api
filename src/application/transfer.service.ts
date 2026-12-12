@@ -8,6 +8,7 @@ import type {
 } from '@erp/contracts';
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
+import { compareFefoLotOrder } from '../domain/expiry';
 import { assertTransferTransition } from '../domain/transfer-state';
 import { findWarehouseByCodeOrName, lotBelongsToWarehouse } from '../domain/warehouse-location';
 import { TENANT_ID } from './sales.service';
@@ -95,8 +96,10 @@ export class TransferService {
   }
 
   /**
-   * 完成调拨：FIFO 取源库位 batchCode 最小的批次扣数，目标库位同 batchCode 的批次加数，
-   * 目标无该批次则新建（batchCode 取源批次）；回填 batchCode 并记 completedAt；整单同一事务。
+   * 完成调拨：FEFO 取源库位到期最早的批次扣数（无期限最后，其余 batchCode/location/id；
+   * 不跳过期批——调拨是移动实物库存，过期批也要能调去隔离仓，与占用分配口径不同），
+   * 目标库位同 batchCode 的批次加数，目标无该批次则新建（batchCode 与到期日都继承源批次）；
+   * 目标既有批次无期限而源批有效期时补上、既有非空不覆盖；回填 batchCode 并记 completedAt；整单同一事务。
    */
   async completeTransfer(id: string): Promise<Transfer> {
     return this.db.runInTransaction(async (tx) => {
@@ -111,7 +114,7 @@ export class TransferService {
       const lots = await this.collectAllLots(tx);
       const source = lots
         .filter((l) => l.skuId === transfer.skuId && lotBelongsToWarehouse(l.location, fromWarehouse))
-        .sort((a, b) => a.batchCode.localeCompare(b.batchCode))[0];
+        .sort(compareFefoLotOrder)[0];
       if (!source) {
         throw new DomainError('CONFLICT', `源库位 ${transfer.fromLocation} 没有该 SKU 的批次`, 409);
       }
@@ -127,6 +130,7 @@ export class TransferService {
       if (dest) {
         dest.availableQty += transfer.quantity;
         dest.totalQty += transfer.quantity;
+        if (!dest.expiryDate && source.expiryDate) dest.expiryDate = source.expiryDate;
         await tx.saveLot(dest);
       } else {
         await tx.saveLot({
@@ -138,6 +142,7 @@ export class TransferService {
           availableQty: transfer.quantity,
           reservedQty: 0,
           totalQty: transfer.quantity,
+          expiryDate: source.expiryDate ?? null,
         });
       }
       transfer.status = 'completed';

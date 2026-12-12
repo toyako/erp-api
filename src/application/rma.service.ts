@@ -104,7 +104,8 @@ export class RmaService {
 
   /**
    * 确认收货（入库）：库存回补到该 SKU 最早批次（复用采购入库的找批次逻辑），
-   * 无批次则新建一批次（batchCode 取退货单号）；记 receivedAt；整单同一事务。
+   * 无批次则新建一批次（batchCode 取退货单号）；退货无到期日入参，新建批次效期为
+   * null（无期限），合并既有批次不改其效期；记 receivedAt；整单同一事务。
    */
   async receiveRma(id: string): Promise<Rma> {
     return this.db.runInTransaction(async (tx) => {
@@ -126,6 +127,7 @@ export class RmaService {
           availableQty: rma.quantity,
           reservedQty: 0,
           totalQty: rma.quantity,
+          expiryDate: null,
         });
       }
       rma.status = 'received';

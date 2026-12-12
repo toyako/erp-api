@@ -1159,11 +1159,17 @@ export class PrismaDatabase extends DatabasePort {
   async updateLotExpiry(id: string, expiryDate: string | null) {
     const existing = await this.client.inventoryLot.findUnique({ where: { id } });
     if (!existing) return null;
-    const row = await this.client.inventoryLot.update({
-      where: { id },
-      data: { expiryDate: expiryDateToDb(expiryDate) },
-    });
-    return toLot(row);
+    try {
+      const row = await this.client.inventoryLot.update({
+        where: { id },
+        data: { expiryDate: expiryDateToDb(expiryDate) },
+      });
+      return toLot(row);
+    } catch (e) {
+      // 查到后、更新前被删的竞态：与不存在同口径返回 null（service 转 404）
+      if ((e as { code?: string })?.code === 'P2025') return null;
+      throw e;
+    }
   }
 
   /**

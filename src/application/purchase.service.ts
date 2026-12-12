@@ -165,7 +165,9 @@ export class PurchaseService {
 
   /**
    * 入库：lines 缺省 = 整单收完（老行为）；传 lines = 按行收指定数量。
-   * 每行收到的数量加进批次（无批次新建，batchCode 用采购单号）；receivedQty 累加；
+   * 每行收到的数量加进批次（无批次新建，batchCode 用采购单号）；行上 expiryDate
+   * 落到新建批次，合并既有批次时既有无期限才补上、既有非空不覆盖（效期以首次入库为准）；
+   * receivedQty 累加；
    * 全部行收满 → received，否则 → partially_received；每次入库建一张入库单；同一事务。
    * （入参只要 lines：采购单 id 走第一个参数；contracts 的 ReceivePurchaseOrderRequest
    * 另带 purchaseOrderId，那是 POST /purchase/receipts 的 body 形，service 不用它。）
@@ -183,6 +185,8 @@ export class PurchaseService {
 
       // 本次要收的行：缺省为全部行收剩余量；传了则逐行校验
       const wanted = new Map<string, number>();
+      // 行上到期日按 SKU 收：同一 SKU 多行时取第一个非空值（合并进同一批次只能落一个效期）
+      const expiryBySku = new Map<string, string>();
       if (input.lines) {
         for (const item of input.lines) {
           const line = order.lines.find((l) => l.skuId === item.skuId);
@@ -194,6 +198,9 @@ export class PurchaseService {
             throw new DomainError('CONFLICT', `SKU ${item.skuId} 本次入库 ${accumulated} 件超过剩余 ${remaining} 件`, 409);
           }
           wanted.set(item.skuId, accumulated);
+          if (item.expiryDate && !expiryBySku.has(item.skuId)) {
+            expiryBySku.set(item.skuId, item.expiryDate);
+          }
         }
       } else {
         for (const line of order.lines) {
@@ -210,10 +217,13 @@ export class PurchaseService {
         const qty = wanted.get(line.skuId);
         if (!qty) continue;
         const lot = await tx.findLotBySku(line.skuId);
+        const expiryDate = expiryBySku.get(line.skuId) ?? null;
         let batchCode: string;
         if (lot) {
           lot.availableQty += qty;
           lot.totalQty += qty;
+          // 合并既有批次：既有无期限且本次带了效期才补上；既有非空不覆盖
+          if (!lot.expiryDate && expiryDate) lot.expiryDate = expiryDate;
           await tx.saveLot(lot);
           batchCode = lot.batchCode;
         } else {
@@ -227,6 +237,7 @@ export class PurchaseService {
             availableQty: qty,
             reservedQty: 0,
             totalQty: qty,
+            expiryDate,
           });
         }
         line.receivedQty += qty;

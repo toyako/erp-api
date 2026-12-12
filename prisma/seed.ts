@@ -130,6 +130,8 @@ async function main() {
       },
     });
 
+    // 种子批次 expiryDate 为 null（无期限）：写死临期日期会随时间变过期，
+    // 临期/过期演示靠管理端补录；update 不带 expiryDate，重跑 seed 不覆盖已补录的效期。
     await prisma.inventoryLot.upsert({
       where: { id: item.lotId },
       update: {
@@ -146,6 +148,7 @@ async function main() {
         availableQty: item.quantity,
         reservedQty: 0,
         totalQty: item.quantity,
+        expiryDate: null,
       },
     });
   }
