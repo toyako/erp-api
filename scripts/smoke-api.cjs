@@ -142,6 +142,8 @@ async function main() {
   const rma3Created = await call('/rmas', jsonPost({ orderId: id, skuId: sku.id, quantity: 1, reason: '第三单退货' }));
   const rma3Id = rma3Created.body.id;
   const rma3RejectNoReason = rma3Id ? await call(`/rmas/${rma3Id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'rejected' }) }) : { status: 0, body: {} };
+  // 带原因驳回第三单释放占额（requested 起占余量），否则后面换货无余量
+  if (rma3Id) await call(`/rmas/${rma3Id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'rejected', reason: '冒烟清理' }) });
 
   // 调拨与盘点闭环：建调拨→提交→审核通过→完成（源批次扣数、目标新建同批次）→建盘点→确认（总量按实盘改）
   const transfersList = await call('/transfers');
@@ -349,7 +351,7 @@ async function main() {
     rmaReceived: rmaReceived.body.status === 'received' && Boolean(rmaReceived.body.receivedAt),
     rmaRestocked: lotAfterRma.availableQty === lotCancelled.availableQty + 1 && lotAfterRma.totalQty === lotCancelled.totalQty + 1,
     rmaRefunded: rmaRefunded.body.status === 'refunded',
-    rmaOverRejected: rmaOver.status === 409 && rmaOver.body.code === 'CONFLICT',
+    rmaOverRejected: rmaOver.status === 409 && rmaOver.body.code === 'RETURN_QUANTITY_EXCEEDED',
     rmaRejectedWithReason: rma2Rejected.body.status === 'rejected' && rma2Rejected.body.rejectReason === '已过退货期限',
     rmaRejectNoReason: rma3RejectNoReason.status === 400,
     transferListed: transfersList.status === 200 && Array.isArray(transfersList.body.items),
@@ -369,7 +371,7 @@ async function main() {
     shipmentBadShipRejected: shipmentBadShip.status === 409 && shipmentBadShip.body.code === 'INVALID_STATE',
     invoiceCreated: invoiceCreated.status === 201 && invoiceCreated.body.status === 'draft' && invoiceCreated.body.invoiceNo && invoiceCreated.body.invoiceNo.startsWith('INV-') && invoiceCreated.body.title === '散客' && invoiceCreated.body.amount && invoiceCreated.body.amount.amount === 19900,
     invoiceIssued: invoiceIssued.body.status === 'issued' && Boolean(invoiceIssued.body.issuedAt),
-    invoiceOverRejected: invoiceOver.status === 409 && invoiceOver.body.code === 'CONFLICT',
+    invoiceOverRejected: invoiceOver.status === 409 && invoiceOver.body.code === 'INVOICE_AMOUNT_EXCEEDED',
     invoiceVoided: invoiceVoided.body.status === 'voided',
     invoiceRecreated: invoiceRecreated.status === 201 && invoiceRecreated.body.status === 'draft',
     auditRecorded: auditAll.status === 200 && auditAll.body.total >= 1 && (auditAll.body.items || []).every((e) => typeof e.action === 'string' && e.action.length > 0),
