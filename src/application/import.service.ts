@@ -12,7 +12,7 @@ import { parseCsv } from '../domain/csv';
 import { DatabasePort, DomainError } from '../domain/ports';
 import { CustomerService } from './customer.service';
 import { ProductService } from './product.service';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 import { StocktakeService } from './stocktake.service';
 
 /**

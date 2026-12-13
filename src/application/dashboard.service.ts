@@ -23,6 +23,7 @@ import {
   refundedAmountsByOrder,
   VOUCHER_CUTOVER_ISO,
 } from '../domain/finance';
+import { creditUsedAmount, isOverLimit, receivableTotalAmount } from '../domain/credit';
 import { compareFefoLotOrder, expiryOverviewOf, expiryStatus } from '../domain/expiry';
 import { addDays, dateInTimezone, dayStartMsInTimezone, todayInTimezone } from '../domain/timezone';
 
@@ -190,7 +191,8 @@ export class DashboardService {
   }
 
   async getOverview(): Promise<OverviewSummary> {
-    const { orders, lots, skus } = await this.loadAll();
+    const { orders, lots, skus, customers, rmas, allocations } = await this.loadAll();
+    const vouchers = await this.collectAll((p) => this.db.listVouchers(p));
     const skuById = new Map(skus.map((s) => [s.id, s]));
 
     const statusMap = new Map<string, number>();
@@ -248,6 +250,40 @@ export class DashboardService {
       }));
 
     const firstSku = [...skus].sort((a, b) => a.code.localeCompare(b.code))[0];
+
+    // 卖点卡：账龄与 CreditService.listReceivableAging 同口径（只列有应收或超额度的客户），
+    // 卡片总额 = 账龄页各行 receivableTotal 之和，点进去对得上
+    const refundedByOrder = refundedAmountsByOrder(rmas);
+    const allocatedByOrder = allocatedByOrderMap(allocations, 'receipt');
+    const ordersByCustomer = new Map<string, SalesOrder[]>();
+    for (const order of orders) {
+      if (!order.customerId) continue;
+      const list = ordersByCustomer.get(order.customerId) ?? [];
+      list.push(order);
+      ordersByCustomer.set(order.customerId, list);
+    }
+    let receivableAgingTotal = 0;
+    let agingCustomerCount = 0;
+    for (const customer of customers) {
+      const mine = ordersByCustomer.get(customer.id) ?? [];
+      const receivable = receivableTotalAmount(mine, refundedByOrder, allocatedByOrder);
+      const used = creditUsedAmount(mine, refundedByOrder, allocatedByOrder);
+      if (receivable > 0 || isOverLimit(customer, used)) {
+        receivableAgingTotal += receivable;
+        agingCustomerCount += 1;
+      }
+    }
+    // 效期与报表 expiryOverview 同口径；自动凭证只计本月业务生成（手工 / 红冲不算）
+    const expiry = expiryOverviewOf(lots, today);
+    const thisMonth = today.slice(0, 7);
+    const autoVouchersThisMonth = vouchers.filter(
+      (v) =>
+        v.voucherDate.startsWith(thisMonth) &&
+        v.sourceType !== 'manual' &&
+        v.sourceType !== 'reversal' &&
+        v.status !== 'voided',
+    ).length;
+
     return {
       salesAmount,
       orderCount: orders.length,
@@ -261,6 +297,11 @@ export class DashboardService {
       ranking,
       lowStock,
       firstSku: firstSku ? { id: firstSku.id, code: firstSku.code } : null,
+      receivableAgingTotal,
+      agingCustomerCount,
+      expiringLotCount: expiry.expiringLots,
+      expiredLotCount: expiry.expiredLots,
+      autoVouchersThisMonth,
     };
   }
 

@@ -190,6 +190,8 @@ model Quotation {
   quotationNo      String   @unique @map("quotation_no")
   customerId       String?  @map("customer_id")
   status           String
+  /// 报价有效期：可空 = 不过期（存量报价回填 null，行为不变）
+  validUntil       DateTime? @map("valid_until")
   convertedOrderId String?  @map("converted_order_id")
   amount           Int
   currency         String   @db.Char(3)
@@ -347,6 +349,8 @@ model GoodsReceipt {
   receiptNo       String   @unique @map("receipt_no")
   purchaseOrderId String   @map("purchase_order_id")
   orderNo         String   @map("order_no")
+  /// 入库单状态：posted 已入库 / voided 已作废；存量单据默认 posted
+  status          String   @default("posted")
   receivedAt      DateTime @map("received_at")
   createdAt       DateTime @default(now()) @map("created_at")
 

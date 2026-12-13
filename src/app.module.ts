@@ -26,10 +26,20 @@ import { ShipmentService } from './application/shipment.service';
 import { StocktakeService } from './application/stocktake.service';
 import { TransferService } from './application/transfer.service';
 import { WarehouseService } from './application/warehouse.service';
+import { SupplierService } from './application/supplier.service';
+import { AuditService } from './application/audit.service';
 import { DatabasePort } from './domain/ports';
 import { InMemoryDatabase } from './infrastructure/in-memory.database';
 import { PrismaDatabase } from './infrastructure/prisma.database';
-import { ErpController } from './interface/http/erp.controller';
+import { ApprovalController } from './interface/http/approval.controller';
+import { FinanceController } from './interface/http/finance.controller';
+import { ImportController } from './interface/http/import.controller';
+import { InventoryController } from './interface/http/inventory.controller';
+import { ProductController } from './interface/http/product.controller';
+import { PurchaseController } from './interface/http/purchase.controller';
+import { SalesController } from './interface/http/sales.controller';
+import { SystemController } from './interface/http/system.controller';
+import { WorkbenchController } from './interface/http/workbench.controller';
 import { AuditInterceptor } from './interface/http/audit.interceptor';
 import { AuthGuard } from './interface/http/auth.guard';
 
@@ -42,7 +52,17 @@ function createDatabase(): DatabasePort {
 }
 
 @Module({
-  controllers: [ErpController],
+  controllers: [
+    WorkbenchController,
+    SystemController,
+    ApprovalController,
+    SalesController,
+    PurchaseController,
+    ProductController,
+    InventoryController,
+    FinanceController,
+    ImportController,
+  ],
   providers: [
     IamService,
     PermissionService,
@@ -69,6 +89,8 @@ function createDatabase(): DatabasePort {
     CreditService,
     AccountingService,
     InventoryService,
+    SupplierService,
+    AuditService,
     AuditInterceptor,
     AuthGuard,
     { provide: APP_GUARD, useClass: AuthGuard },

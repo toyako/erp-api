@@ -12,7 +12,7 @@ import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
 import { allocatedSum, remainingDue } from '../domain/finance';
 import { assertPaymentVoucherTransition } from '../domain/payment-voucher-state';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 import { AccountingService } from './accounting.service';
 import { ApprovalService, type ApprovalActor } from './approval.service';
 
@@ -103,9 +103,13 @@ export class PaymentVoucherService {
   }
 
   /**
-   * PATCH 唯一入口（RESTful，与收款单同款）：确认 / 作废 / 核销共用一个 PATCH，
-   * status confirmed + allocation 同带时同一事务内先确认再核销，
-   * status voided + allocation 拒绝。
+   * PATCH 唯一入口（RESTful，与收款单同款）：确认 / 作废 / 核销 / 草稿改金额共用一个 PATCH。
+   * 处理顺序（同传时）：先改金额（仅草稿）、后状态流转，同一事务——改完再确认时
+   * 审批门槛与自动核销都按新金额；status confirmed + allocation 同带先确认再核销；
+   * status voided + allocation / amount 拒绝，amount + allocation 拒绝
+   * （改金额须草稿、核销须已确认，两者不可同单完成，请分两次 PATCH）。
+   * 审批驳回后付款单保持 draft（见 ApprovalService.applyRejected），
+   * 驳回后可在此改金额再重新确认发起审批。
    */
   async updatePaymentVoucher(
     id: string,
@@ -115,6 +119,16 @@ export class PaymentVoucherService {
     void actor;
     if (input.status === 'voided' && input.allocation) {
       throw new DomainError('INVALID_STATE', '作废不能同时核销', 409);
+    }
+    if (input.status === 'voided' && input.amount) {
+      throw new DomainError('INVALID_STATE', '作废不能同时改金额', 409);
+    }
+    if (input.amount && input.allocation) {
+      throw new DomainError(
+        'INVALID_STATE',
+        '改金额不能同时核销：改金额仅草稿可改、核销须已确认，请先改金额并确认后再核销',
+        409,
+      );
     }
     // 确认 + 核销同带且命中审批规则：先把审批实例发起并落库，再 409 引导先完成审批再核销
     // （若在主事务内抛错，实例会随回滚消失，审批人无单可审）。
@@ -135,6 +149,7 @@ export class PaymentVoucherService {
     }
     return this.db.runInTransaction(async (tx) => {
       let voucher = await this.requirePaymentVoucherTx(tx, id);
+      if (input.amount) voucher = await this.editAmountInTransaction(tx, voucher, input.amount);
       if (input.status === 'confirmed') {
         // 命中审批规则：只生成实例、返回仍 draft（审批中）；全部通过后由引擎确认 + 自动核销。
         // 未命中走原确认（confirmInTransaction）。
@@ -156,6 +171,56 @@ export class PaymentVoucherService {
     });
   }
 
+  /**
+   * 草稿改金额：仅 draft 可改，非草稿抛引导错误；金额须 > 0（schema 已保证，service 再验）、
+   * 币种须与原单一致（挂采购单时原币种已与采购单对齐，不许改币种绕开）。
+   * 草稿无核销，未核销额口径照现有 withAllocated（未核销不填派生字段）。
+   * 改金额会终止在途审批（金额已变，须重新确认发起），避免按旧快照审新金额。
+   */
+  private async editAmountInTransaction(
+    tx: DatabasePort,
+    voucher: PaymentVoucher,
+    amount: { amount: number; currency: string },
+  ): Promise<PaymentVoucher> {
+    if (voucher.status !== 'draft') {
+      throw new DomainError(
+        'INVALID_STATE',
+        `付款单 ${voucher.paymentNo} 当前状态 ${voucher.status} 不可改金额，仅草稿可改；` +
+          '已确认付款单请作废后按正确金额重新建单',
+        409,
+      );
+    }
+    if (amount.amount <= 0) {
+      throw new DomainError('INVALID_STATE', '付款金额必须大于 0', 400);
+    }
+    if (amount.currency !== voucher.amount.currency) {
+      throw new DomainError(
+        'INVALID_STATE',
+        `付款币种不可改：原单币种 ${voucher.amount.currency}，如需换币种请作废后重新建单`,
+        400,
+      );
+    }
+    voucher.amount = amount;
+    await tx.savePaymentVoucher(voucher);
+    await this.approvals.cancelPending(tx, 'payment_voucher', voucher.id);
+    return voucher;
+  }
+
+  /**
+   * 核销供应商校验（手动 / 自动同口径）：付款单供应商与采购单供应商不一致抛
+   * ALLOCATION_PARTY_MISMATCH，引导核对供应商；付款单未挂供应商的存量旧单
+   * 无从校验、行为不变（建单口径下挂单必有供应商，此分支只兜存量）。
+   */
+  private assertAllocationSupplier(voucher: PaymentVoucher, order: PurchaseOrder): void {
+    if (!voucher.supplierId || voucher.supplierId === order.supplierId) return;
+    throw new DomainError(
+      'ALLOCATION_PARTY_MISMATCH',
+      `付款单 ${voucher.paymentNo} 的供应商与采购单 ${order.orderNo} 的供应商不一致，不可核销；` +
+        '请核对供应商：选对该供应商的采购单，或作废付款单后按正确供应商重新建单',
+      409,
+    );
+  }
+
   /** 确认：draft -> confirmed；随后若挂单且采购单可核销，自动核销 min(单据金额, 剩余应付） */
   private async confirmInTransaction(tx: DatabasePort, voucher: PaymentVoucher): Promise<PaymentVoucher> {
     assertPaymentVoucherTransition(voucher.status, 'confirmed');
@@ -174,6 +239,8 @@ export class PaymentVoucherService {
     const order = await tx.findPurchaseOrder(voucher.purchaseOrderId as string);
     if (!order) return 0;
     if (!ALLOCATABLE_PURCHASE_STATUSES.includes(order.status)) return 0;
+    // 自动核销同口径校验供应商：不一致抛错拦截确认，引导作废重建，不静默错核
+    this.assertAllocationSupplier(voucher, order);
     const allocated = allocatedSum(await this.allocationsForOrder(tx, order.id));
     const remaining = remainingDue(order.total.amount, allocated);
     if (remaining <= 0) return 0;
@@ -212,6 +279,7 @@ export class PaymentVoucherService {
         409,
       );
     }
+    this.assertAllocationSupplier(voucher, order);
     if (order.total.currency !== allocation.amount.currency) {
       throw new DomainError(
         'INVALID_STATE',

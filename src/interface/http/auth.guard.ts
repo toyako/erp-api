@@ -63,22 +63,22 @@ export class AuthGuard implements CanActivate {
       if (required.length === 0) return true;
       const granted = await this.permissions.resolvePermissions(principal.roles);
       if (required.some((key) => this.permissions.hasPermission(granted, key))) return true;
-      throw new DomainError('FORBIDDEN', '当前角色没有该操作的权限', 403);
+      throw new DomainError('FORBIDDEN', '当前角色没有该操作的权限');
     }
 
     // 未标注接口的兜底：旧角色矩阵
     const path = stripApiPrefix(req.path ?? req.url?.split('?')[0] ?? '');
     if (principal.roles.includes('sales')) {
       if (path === '/iam' || path.startsWith('/iam/')) {
-        throw new DomainError('FORBIDDEN', '销售角色不可管理用户', 403);
+        throw new DomainError('FORBIDDEN', '销售角色不可管理用户');
       }
       if (path.startsWith('/approval-rules') && method !== 'GET') {
-        throw new DomainError('FORBIDDEN', '销售角色不可改审批规则', 403);
+        throw new DomainError('FORBIDDEN', '销售角色不可改审批规则');
       }
       return true;
     }
     if (method !== 'GET') {
-      throw new DomainError('FORBIDDEN', '只读角色不可写', 403);
+      throw new DomainError('FORBIDDEN', '只读角色不可写');
     }
     return true;
   }

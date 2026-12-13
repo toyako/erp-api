@@ -11,7 +11,7 @@ import {
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { DatabasePort, DomainError } from '../domain/ports';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 const TOKEN_TTL_SECONDS = 3600;
 
@@ -40,14 +40,14 @@ export class IamService {
   async login(input: unknown): Promise<LoginResponse> {
     const parsed = LoginRequestSchema.safeParse(input);
     if (!parsed.success) {
-      throw new DomainError('FORBIDDEN', '用户名或密码格式不正确', 400);
+      throw new DomainError('VALIDATION_FAILED', '用户名或密码格式不正确');
     }
 
     const { username, password } = parsed.data;
     const principal = await this.db.findPrincipalByUsername(username);
     const stored = await this.db.findPasswordHash(username);
     if (!principal || !stored) {
-      throw new DomainError('FORBIDDEN', '用户名或密码错误', 401);
+      throw new DomainError('UNAUTHORIZED', '用户名或密码错误');
     }
 
     // Prisma 适配器存 bcrypt hash；内存演示适配器存明文
@@ -55,7 +55,7 @@ export class IamService {
       ? await bcrypt.compare(password, stored)
       : stored === password;
     if (!matched) {
-      throw new DomainError('FORBIDDEN', '用户名或密码错误', 401);
+      throw new DomainError('UNAUTHORIZED', '用户名或密码错误');
     }
 
     const accessToken = jwt.sign(

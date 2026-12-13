@@ -1,30 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { StockReservationPageSchema, StockReservationSchema } from '@erp/contracts';
-import { ApprovalRuleService } from '../src/application/approval-rule.service';
-import { CategoryService } from '../src/application/category.service';
 import { CustomerService } from '../src/application/customer.service';
-import { DashboardService } from '../src/application/dashboard.service';
 import { ExchangeService } from '../src/application/exchange.service';
-import { IamService } from '../src/application/iam.service';
-import { ImportService } from '../src/application/import.service';
 import { InvoiceService } from '../src/application/invoice.service';
 import { PaymentVoucherService } from '../src/application/payment-voucher.service';
 import { PermissionService } from '../src/application/permission.service';
-import { PriceTierService } from '../src/application/price-tier.service';
-import { ProductService } from '../src/application/product.service';
 import { PurchaseService } from '../src/application/purchase.service';
 import { QuotationService } from '../src/application/quotation.service';
 import { ReceiptVoucherService } from '../src/application/receipt-voucher.service';
 import { RmaService } from '../src/application/rma.service';
-import { SalesService, TENANT_ID } from '../src/application/sales.service';
+import { SalesService } from '../src/application/sales.service';
+import { TENANT_ID } from '../src/domain/tenant';
 import { ShipmentService } from '../src/application/shipment.service';
 import { StocktakeService } from '../src/application/stocktake.service';
 import { TransferService } from '../src/application/transfer.service';
 import { WarehouseService } from '../src/application/warehouse.service';
+import { SupplierService } from '../src/application/supplier.service';
+import { CreditService } from '../src/application/credit.service';
+import { AccountingService } from '../src/application/accounting.service';
+import { InventoryService } from '../src/application/inventory.service';
 import { InMemoryDatabase } from '../src/infrastructure/in-memory.database';
 import { PERMISSION_KEY } from '../src/interface/http/auth.guard';
-import { ErpController } from '../src/interface/http/erp.controller';
+import { FinanceController } from '../src/interface/http/finance.controller';
+import { InventoryController } from '../src/interface/http/inventory.controller';
+import { PurchaseController } from '../src/interface/http/purchase.controller';
+import { SalesController } from '../src/interface/http/sales.controller';
 import { payOrderInFull } from './finance-helpers';
 
 /**
@@ -45,31 +46,31 @@ function makeEnv() {
   const stocktake = new StocktakeService(db);
   const shipment = new ShipmentService(db);
   const permissions = new PermissionService(db);
-  const ctrl = new ErpController(
-    new IamService(db),
-    permissions,
+  const salesCtrl = new SalesController(
     sales,
     new QuotationService(db, sales),
-    new PurchaseService(db),
-    new ProductService(db),
-    new CategoryService(db),
-    new PriceTierService(db),
-    new WarehouseService(db),
     customer,
+    new PermissionService(db),
     new RmaService(db),
-    shipment,
-    new InvoiceService(db),
+    new ExchangeService(db),
+    new ShipmentService(db),
+  );
+  const purchaseCtrl = new PurchaseController(new SupplierService(db), new PurchaseService(db));
+  const financeCtrl = new FinanceController(
+    new CreditService(db),
     new ReceiptVoucherService(db),
     new PaymentVoucherService(db),
+    customer,
+    new InvoiceService(db),
+    new AccountingService(db),
+  );
+  const inventoryCtrl = new InventoryController(
+    new WarehouseService(db),
+    new InventoryService(db),
     new TransferService(db),
     stocktake,
-    new ApprovalRuleService(db),
-    new ExchangeService(db),
-    new ImportService(db, customer, stocktake),
-    new DashboardService(db),
-    db,
   );
-  return { db, sales, stocktake, shipment, permissions, ctrl };
+  return { db, sales, stocktake, shipment, permissions, salesCtrl, purchaseCtrl, financeCtrl, inventoryCtrl };
 }
 
 async function setLot(db: InMemoryDatabase, id: string, availableQty: number, reservedQty: number) {
@@ -319,28 +320,28 @@ describe('占用明细：拣货 batchCode 与查询接口', () => {
   });
 
   it('按订单 / 按批次列表、404、readonly 有 view 权限', async () => {
-    const { db, sales, ctrl, permissions } = makeEnv();
+    const { db, sales, salesCtrl, purchaseCtrl, financeCtrl, inventoryCtrl, permissions } = makeEnv();
     const lotEast = await makeTwoLots(db);
     const order = await sales.createOrder({ lines: [{ skuId: SKU1, quantity: 8 }] });
 
-    const byOrder = await ctrl.orderReservations(order.id, { page: 1, pageSize: 20 });
+    const byOrder = await salesCtrl.orderReservations(order.id, { page: 1, pageSize: 20 });
     expect(byOrder.total).toBe(2);
     expect(byOrder.items.map((r) => r.batchCode)).toEqual(['BATCH-001', 'BATCH-003']);
     expect(StockReservationPageSchema.safeParse(byOrder).success).toBe(true);
 
-    const byLot = await ctrl.lotReservations(lotEast.id, { page: 1, pageSize: 20 });
+    const byLot = await inventoryCtrl.lotReservations(lotEast.id, { page: 1, pageSize: 20 });
     expect(byLot.total).toBe(1);
     expect(byLot.items[0]).toMatchObject({ orderId: order.id, quantity: 5, location: '华东仓' });
 
-    await expect(ctrl.orderReservations(MISSING, { page: 1, pageSize: 20 }))
+    await expect(salesCtrl.orderReservations(MISSING, { page: 1, pageSize: 20 }))
       .rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
-    await expect(ctrl.lotReservations(MISSING, { page: 1, pageSize: 20 }))
+    await expect(inventoryCtrl.lotReservations(MISSING, { page: 1, pageSize: 20 }))
       .rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
 
     // 权限口径：两接口挂既有 view 权限点（不新增），readonly 默认含全部 view（除用户/权限管理）
-    expect(Reflect.getMetadata(PERMISSION_KEY, ErpController.prototype.orderReservations))
+    expect(Reflect.getMetadata(PERMISSION_KEY, SalesController.prototype.orderReservations))
       .toEqual(['sales.orders:view']);
-    expect(Reflect.getMetadata(PERMISSION_KEY, ErpController.prototype.lotReservations))
+    expect(Reflect.getMetadata(PERMISSION_KEY, InventoryController.prototype.lotReservations))
       .toEqual(['stock.lots:view']);
     const readonlyPerms = await permissions.resolvePermissions(['readonly']);
     expect(readonlyPerms).toContain('sales.orders:view');

@@ -9,7 +9,7 @@ import { DatabasePort, DomainError } from '../domain/ports';
 import { listAllReservations } from '../domain/reservations';
 import { nextDocNo } from '../domain/doc-no';
 import { assertStocktakeTransition } from '../domain/stocktake-state';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 @Injectable()
 export class StocktakeService {
@@ -50,7 +50,12 @@ export class StocktakeService {
   }
 
   /**
-   * 确认盘点：把差异落到批次上——实盘数为准：总量改为实盘数；
+   * 确认盘点：先逐批比对建单快照基数（systemQty = 建单时批次 totalQty）
+   * 与当前批次总量——盘点期间发生出入库使总量变动时，实盘数对应的基数
+   * 已不是建单时那批货，直接落账会把期间出入库一并吞掉，故抛
+   * STOCKTAKE_STALE 引导重新盘点。仅占用变化（下单占用 / 释放，
+   * totalQty 不变）不算过期，仍按实盘为准口径确认。
+   * 无变动时把差异落到批次上——实盘数为准：总量改为实盘数；
    * 占用不能超过实盘（reserved = min(占用, 实盘)），可用数 = 实盘 − 占用，
    * total = available + reserved 的不变量始终成立。
    * 实盘小于占用时，多占的那部分被释放——订单短缺会在履约时暴露，
@@ -64,6 +69,13 @@ export class StocktakeService {
       assertStocktakeTransition(stocktake.status, 'confirmed');
       const lot = await tx.findLot(stocktake.lotId);
       if (!lot) throw new DomainError('NOT_FOUND', `批次 ${stocktake.lotId} 不存在`, 404);
+      if (lot.totalQty !== stocktake.systemQty) {
+        throw new DomainError(
+          'STOCKTAKE_STALE',
+          `盘点期间库存已变动，请重新盘点后再确认（变动批次 ${lot.batchCode}：建单时系统数量 ${stocktake.systemQty}，当前库存 ${lot.totalQty}）`,
+          409,
+        );
+      }
       // 超占部分（excess）先落到占用明细：该批 active 记录后建先释（LIFO），
       // 每条释 min(remainingQty, excess 剩余)，减到 0 结清为 released；
       // 记录不够释的部分是存量聚合占用，由下面批字段公式直接减 reserved。

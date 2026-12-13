@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest"
 import type { CallHandler, ExecutionContext } from "@nestjs/common"
 import { lastValueFrom, of, throwError } from "rxjs"
 import { AuditInterceptor } from "../src/interface/http/audit.interceptor"
+import { AuditService } from "../src/application/audit.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
 
 function makeInterceptor() {
   const db = new InMemoryDatabase()
-  return { db, interceptor: new AuditInterceptor(db) }
+  return { db, interceptor: new AuditInterceptor(new AuditService(db)) }
 }
 
 function mockContext(req: Record<string, unknown>): ExecutionContext {

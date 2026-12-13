@@ -8,7 +8,7 @@ import type {
   UpdateApprovalRuleRequest,
 } from '@erp/contracts';
 import { DatabasePort, DomainError } from '../domain/ports';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 /**
  * 审批流配置：每种单据一条规则（采购单 / 销售订单 / 付款单），levels 为多级审批人。

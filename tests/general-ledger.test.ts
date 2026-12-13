@@ -9,7 +9,8 @@ import { PaymentVoucherService } from "../src/application/payment-voucher.servic
 import { PurchaseService } from "../src/application/purchase.service"
 import { ReceiptVoucherService } from "../src/application/receipt-voucher.service"
 import { RmaService } from "../src/application/rma.service"
-import { SalesService, TENANT_ID } from "../src/application/sales.service"
+import { SalesService } from "../src/application/sales.service"
+import { TENANT_ID } from "../src/domain/tenant"
 import { ShipmentService } from "../src/application/shipment.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
 import { payOrderInFull } from "./finance-helpers"
@@ -413,8 +414,41 @@ describe("总账凭证：手工凭证与红冲守卫", () => {
       status: 409,
     })
     await expect(ledger.createVoucherReversal(reversal.id, {}, "dave")).rejects.toMatchObject({
+      code: "VOUCHER_NOT_REVERSIBLE",
       status: 409,
     })
+  })
+
+  it("系统自动凭证禁手工红冲 VOUCHER_NOT_REVERSIBLE 并引导作废来源单据；作废收款单自动红冲不受影响", async () => {
+    const { db, sales, receipts, ledger } = makeServices()
+    const order = await confirmedOrder(sales, 1)
+    const receipt = await receipts.createReceiptVoucher({
+      orderId: order.id,
+      amount: order.total,
+      method: "bank",
+    })
+    await receipts.updateReceiptVoucher(receipt.id, { status: "confirmed" })
+    const auto = (await vouchersBySource(db, "receipt_voucher", receipt.id))[0]!
+    expect(auto.sourceType).toBe("receipt_voucher")
+
+    await expect(ledger.createVoucherReversal(auto.id, {}, "dave")).rejects.toMatchObject({
+      code: "VOUCHER_NOT_REVERSIBLE",
+      status: 409,
+      message: expect.stringContaining("系统凭证"),
+    })
+    await expect(ledger.createVoucherReversal(auto.id, {}, "dave")).rejects.toMatchObject({
+      message: expect.stringContaining("请作废来源单据（如收款单/付款单），凭证会自动红冲"),
+    })
+    // 被拦后原凭证未被红冲
+    expect((await ledger.findVoucher(auto.id)).reversedById).toBeNull()
+
+    // 按引导作废来源单据：自动红冲照常发生
+    await receipts.updateReceiptVoucher(receipt.id, { status: "voided" })
+    const after = await ledger.findVoucher(auto.id)
+    expect(after.reversedById).toBeTruthy()
+    const reversal = await ledger.findVoucher(after.reversedById!)
+    expect(reversal.sourceType).toBe("reversal")
+    expect(reversal.reversalOfId).toBe(auto.id)
   })
 
   it("不平衡手工凭证创建拒绝（schema 与 service 两层）；未知科目 400", async () => {

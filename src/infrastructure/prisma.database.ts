@@ -68,6 +68,7 @@ type QuotationRow = {
   quotationNo: string;
   customerId: string | null;
   status: string;
+  validUntil: Date | null;
   convertedOrderId: string | null;
   amount: number;
   currency: string;
@@ -1384,6 +1385,7 @@ export class PrismaDatabase extends DatabasePort {
         quotationNo: quotation.quotationNo,
         customerId: quotation.customerId ?? null,
         status: quotation.status,
+        validUntil: quotation.validUntil ? new Date(quotation.validUntil) : null,
         convertedOrderId: quotation.convertedOrderId ?? null,
         amount: quotation.total.amount,
         currency: quotation.total.currency,
@@ -1393,6 +1395,7 @@ export class PrismaDatabase extends DatabasePort {
         status: quotation.status,
         amount: quotation.total.amount,
         customerId: quotation.customerId ?? null,
+        validUntil: quotation.validUntil ? new Date(quotation.validUntil) : null,
         convertedOrderId: quotation.convertedOrderId ?? null,
       },
     });
@@ -2212,10 +2215,12 @@ export class PrismaDatabase extends DatabasePort {
         receiptNo: receipt.receiptNo,
         purchaseOrderId: receipt.purchaseOrderId,
         orderNo: receipt.orderNo,
+        status: receipt.status ?? 'posted',
         receivedAt: new Date(receipt.receivedAt),
         createdAt: new Date(receipt.createdAt),
       },
-      update: {},
+      // 作废走 saveReceipt 回写 status（Wave 0 只铺数据层，作废逻辑见后续波次）
+      update: { status: receipt.status ?? 'posted' },
     });
     await this.client.goodsReceiptLine.deleteMany({ where: { receiptId: receipt.id } });
     await this.client.goodsReceiptLine.createMany({
@@ -2381,6 +2386,7 @@ export class PrismaDatabase extends DatabasePort {
       quotationNo: row.quotationNo,
       ...(row.customerId ? { customerId: row.customerId } : {}),
       status: row.status as Quotation['status'],
+      validUntil: row.validUntil ? row.validUntil.toISOString() : null,
       lines: lines.map(
         (line): QuotationLine => ({
           id: line.id,
@@ -2434,6 +2440,7 @@ export class PrismaDatabase extends DatabasePort {
     receiptNo: string;
     purchaseOrderId: string;
     orderNo: string;
+    status?: string | null;
     receivedAt: Date;
     createdAt: Date;
   }): Promise<GoodsReceipt> {
@@ -2444,6 +2451,7 @@ export class PrismaDatabase extends DatabasePort {
       receiptNo: row.receiptNo,
       purchaseOrderId: row.purchaseOrderId,
       orderNo: row.orderNo,
+      status: (row.status as GoodsReceipt['status'] | null | undefined) ?? 'posted',
       lines: lines.map((line) => ({
         id: line.id,
         skuId: line.skuId,

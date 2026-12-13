@@ -29,12 +29,12 @@
 
 | 目录 | 职责 | 允许依赖 |
 |---|---|---|
-| `src/domain/` | 状态机、定价、占用分配、凭证生成规则等纯领域逻辑，及端口接口（`ports.ts`） | 仅 `@erp/contracts` 类型 |
-| `src/application/` | 用例编排、事务边界、服务端定价（25 个 service） | domain + contracts |
+| `src/domain/` | 状态机、定价、占用分配、凭证生成规则等纯领域逻辑，及端口接口（`ports.ts`） | 仅 `@erp/contracts`（类型与共享常量） |
+| `src/application/` | 用例编排、事务边界、服务端定价（27 个 service） | domain + contracts |
 | `src/infrastructure/` | 适配器实现：`PrismaDatabase` / `InMemoryDatabase` | domain 的端口接口 |
-| `src/interface/http/` | 单一 Controller、Zod 校验管道、鉴权与权限守卫、异常过滤器 | application |
+| `src/interface/http/` | 按域拆分的 9 个 Controller、Zod 校验管道、鉴权与权限守卫、审计拦截器、异常过滤器 | application |
 
-- **DatabasePort 双适配器**：同一端口接口，生产走 Prisma + PostgreSQL，demo/测试走内存实现——296 个 vitest 测试全部跑在内存适配器上，无需数据库；本地零配置启动也是 demo 模式。
+- **DatabasePort 双适配器**：同一端口接口，生产走 Prisma + PostgreSQL，demo/测试走内存实现——302 个 vitest 测试跑在内存适配器上（另有 DatabasePort 契约测试在配置 DATABASE_URL 时对 Prisma 适配器跑同一组断言），无需数据库；本地零配置启动也是 demo 模式。
 - **RESTful 约定**：状态流转一律 `PATCH /resources/:id` 带目标 status，零动作端点；创建 `POST` 集合，子资源嵌套集合，只读聚合 `GET`。非法状态迁移由领域层状态机拒绝。
 - **金额与事务**：金额整数分、服务端定价（请求体不含金额）；库存占用、核销、凭证生成与单据状态变更在同一事务边界内，失败整体回滚。
 - **契约同源**：入参校验与类型全部来自 [erp-contracts](https://github.com/toyako/erp-contracts) 的 Zod schema，前后端共用一份定义。

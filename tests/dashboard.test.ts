@@ -1,9 +1,13 @@
+import { randomUUID } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { CreditService } from "../src/application/credit.service"
 import { DashboardService } from "../src/application/dashboard.service"
 import { PaymentVoucherService } from "../src/application/payment-voucher.service"
 import { PurchaseService } from "../src/application/purchase.service"
 import { RmaService } from "../src/application/rma.service"
-import { SalesService, TENANT_ID } from "../src/application/sales.service"
+import { SalesService } from "../src/application/sales.service"
+import { TENANT_ID } from "../src/domain/tenant"
+import { addDays, todayInTimezone } from "../src/domain/timezone"
 import { StocktakeService } from "../src/application/stocktake.service"
 import { TransferService } from "../src/application/transfer.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
@@ -340,6 +344,71 @@ describe("DashboardService", () => {
     expect(adj[0]).toMatchObject({ batch: "BATCH-002", delta: -2, refNo: s.stocktakeNo })
     expect((await dashboard.listMovements({ page: 1, pageSize: 20, type: "transfer" })).total).toBe(2)
     expect((await dashboard.listMovements({ page: 1, pageSize: 20, type: "adjust" })).total).toBe(1)
+  })
+
+  it("卖点卡：账龄总额与账龄页同口径、临期/过期批次数、本月自动凭证数", async () => {
+    const { sales, db, dashboard } = makeDashboard()
+    const sku = await firstSku(db)
+    const today = todayInTimezone()
+    const makeCustomer = async (name: string) => {
+      const customer = {
+        id: randomUUID(), tenantId: TENANT_ID, code: `CUST-${name}`, name, phone: null,
+        level: "regular" as const, enabled: true,
+        totalSpent: { amount: 0, currency: "CNY" }, balance: { amount: 0, currency: "CNY" },
+        creditLimit: null, createdAt: new Date().toISOString(),
+      }
+      await db.saveCustomer(customer)
+      return customer
+    }
+    // 客户甲：确认未收款 19900 进账龄；客户乙只有草稿、散客单无客户，都不进账龄名单
+    const a = await makeCustomer("甲")
+    const b = await makeCustomer("乙")
+    const unpaid = await sales.createOrder({ customerId: a.id, lines: [{ skuId: sku.id, quantity: 1 }] })
+    await sales.confirmOrder(unpaid.id)
+    await sales.createOrder({ customerId: b.id, lines: [{ skuId: sku.id, quantity: 1 }] })
+    const walkIn = await sales.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    await sales.confirmOrder(walkIn.id)
+    // 临期一批（+10 天）+ 过期一批（-1 天）；种子两批无期限不计
+    for (const [batchCode, expiryDate] of [["BATCH-EXPIRING", addDays(today, 10)], ["BATCH-EXPIRED", addDays(today, -1)]] as const) {
+      await db.saveLot({
+        id: randomUUID(), tenantId: TENANT_ID, skuId: sku.id, batchCode, location: "主仓",
+        availableQty: 5, reservedQty: 0, totalQty: 5, expiryDate,
+      })
+    }
+    // 收款确认 + 履约各生成一张本月自动凭证
+    const paid = await sales.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    await sales.confirmOrder(paid.id)
+    await payOrderInFull(db, paid.id)
+    await sales.fulfillOrder(paid.id)
+    // 手工 / 红冲 / 已作废自动 / 上月自动凭证都不计入本月自动凭证数
+    const money = (amount: number) => ({ amount, currency: "CNY" })
+    const lastMonth = addDays(`${today.slice(0, 7)}-01`, -1)
+    const extras = [
+      { sourceType: "manual", status: "posted", voucherDate: today },
+      { sourceType: "reversal", status: "posted", voucherDate: today },
+      { sourceType: "receipt_voucher", status: "voided", voucherDate: today },
+      { sourceType: "receipt_voucher", status: "posted", voucherDate: lastMonth },
+    ] as const
+    for (const [i, extra] of extras.entries()) {
+      await db.saveVoucher({
+        id: randomUUID(), tenantId: TENANT_ID, voucherNo: `记-TEST-${i}`, summary: "卖点卡过滤样本",
+        sourceId: null, sourceNo: null, sourceEvent: null, lines: [],
+        totalDebit: money(0), totalCredit: money(0), maker: "test", approver: null, poster: null,
+        reversalOfId: null, reversedById: null,
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...extra,
+      })
+    }
+
+    const o = await dashboard.getOverview()
+    expect(o.receivableAgingTotal).toBe(19900)
+    expect(o.agingCustomerCount).toBe(1)
+    // 与账龄页逐行求和一致，卡片点进去对得上
+    const aging = await new CreditService(db).listReceivableAging({ page: 1, pageSize: 200 })
+    expect(aging.items.reduce((n, r) => n + r.receivableTotal.amount, 0)).toBe(o.receivableAgingTotal)
+    expect(aging.total).toBe(o.agingCustomerCount)
+    expect(o.expiringLotCount).toBe(1)
+    expect(o.expiredLotCount).toBe(1)
+    expect(o.autoVouchersThisMonth).toBe(2)
   })
 })
 

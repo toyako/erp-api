@@ -34,7 +34,7 @@ describe("IamService", () => {
 
     const reset = await iam.updatePrincipal(created.id, { password: "newpass9" })
     expect(reset.username).toBe("ops")
-    await expect(iam.login({ username: "ops", password: "ops12345" })).rejects.toMatchObject({ code: "FORBIDDEN", status: 401 })
+    await expect(iam.login({ username: "ops", password: "ops12345" })).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 })
     const logged = await iam.login({ username: "ops", password: "newpass9" })
     expect(logged.principal.roles).toEqual(["admin", "sales"])
   })

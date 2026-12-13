@@ -17,7 +17,7 @@ import type {
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { resolveLevel } from '../domain/level-rules';
 import { AccountingService } from './accounting.service';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 /** totalSpent 口径：该客户全部非 cancelled 订单的 amount 之和（货币 CNY） */
 function spentByCustomer(orders: SalesOrder[]): Map<string, number> {

@@ -18,7 +18,7 @@ import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { allocatedSum, remainingDue } from '../domain/finance';
 import { AccountingService } from './accounting.service';
 import { PermissionService } from './permission.service';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 /** 审批人：登录账号名 + 角色（controller 取 req.user；service 旧签名缺省时由 roles 兜底） */
 export type ApprovalActor = {
@@ -168,7 +168,7 @@ export class ApprovalService {
       throw new DomainError('INVALID_STATE', '驳回原因不能为空', 400);
     }
     if (!(await this.canAct(actor, instance))) {
-      throw new DomainError('FORBIDDEN', this.forbiddenMessage(instance), 403);
+      throw new DomainError('FORBIDDEN', this.forbiddenMessage(instance));
     }
     // 先验单据状态再落记录：状态不符 409 时不留半截记录（事务回滚之外再兜一层）
     await this.assertDocState(tx, instance);
@@ -381,6 +381,18 @@ export class ApprovalService {
     const order = await tx.findPurchaseOrder(voucher.purchaseOrderId as string);
     if (!order) return 0;
     if (!ALLOCATABLE_PURCHASE_STATUSES.includes(order.status)) return 0;
+    // 自动核销与 PaymentVoucherService 同口径校验供应商：不一致抛
+    // ALLOCATION_PARTY_MISMATCH 拦截（审批事务回滚、实例仍 pending），
+    // 引导作废付款单（连带终止审批）后按正确供应商重建，不静默错核；
+    // 付款单未挂供应商的存量旧单无从校验、行为不变。
+    if (voucher.supplierId && voucher.supplierId !== order.supplierId) {
+      throw new DomainError(
+        'ALLOCATION_PARTY_MISMATCH',
+        `付款单 ${voucher.paymentNo} 的供应商与采购单 ${order.orderNo} 的供应商不一致，不可核销；` +
+          '请核对供应商：作废付款单后按正确供应商重新建单再发起审批',
+        409,
+      );
+    }
     const allocated = allocatedSum(await this.allocationsForOrder(tx, order.id));
     const remaining = remainingDue(order.total.amount, allocated);
     if (remaining <= 0) return 0;

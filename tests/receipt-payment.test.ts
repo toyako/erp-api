@@ -5,7 +5,8 @@ import { DashboardService } from "../src/application/dashboard.service"
 import { PaymentVoucherService } from "../src/application/payment-voucher.service"
 import { PurchaseService } from "../src/application/purchase.service"
 import { ReceiptVoucherService } from "../src/application/receipt-voucher.service"
-import { SalesService, TENANT_ID } from "../src/application/sales.service"
+import { SalesService } from "../src/application/sales.service"
+import { TENANT_ID } from "../src/domain/tenant"
 import { ShipmentService } from "../src/application/shipment.service"
 import { allocatedSum, netDue, remainingDue } from "../src/domain/finance"
 import { DomainError } from "../src/domain/ports"
@@ -150,6 +151,48 @@ describe("ReceiptVoucherService", () => {
     expect((await db.findOrder(order2.id))?.status).toBe("paid")
     expect(done.allocatedAmount).toEqual({ amount: 39800, currency: "CNY" })
     expect(done.unallocatedAmount).toEqual({ amount: 0, currency: "CNY" })
+  })
+
+  it("核销客户校验：异客户 / 一边散客核销被拦 ALLOCATION_PARTY_MISMATCH，两边散客与同客户放行，自动核销同口径", async () => {
+    const { db, sales, receipts, customers } = makeServices()
+    const a = await customers.createCustomer({ code: "CUST-A", name: "甲" })
+    const b = await customers.createCustomer({ code: "CUST-B", name: "乙" })
+    const orderA = await confirmedOrder(sales, 1, a.id)
+    const orderB = await confirmedOrder(sales, 1, b.id)
+
+    // 甲的预收不能核销到乙的订单，引导核对客户；核销到甲自己的订单放行
+    const advanceA = await receipts.createReceiptVoucher({ customerId: a.id, amount: { amount: 19900, currency: "CNY" }, method: "bank" })
+    await receipts.updateReceiptVoucher(advanceA.id, { status: "confirmed" })
+    await expect(
+      receipts.updateReceiptVoucher(advanceA.id, { allocation: { orderId: orderB.id, amount: { amount: 19900, currency: "CNY" } } }),
+    ).rejects.toMatchObject({
+      code: "ALLOCATION_PARTY_MISMATCH",
+      status: 409,
+      message: expect.stringContaining("请核对客户后再核销"),
+    })
+    expect((await db.findOrder(orderB.id))?.status).toBe("confirmed")
+    await receipts.updateReceiptVoucher(advanceA.id, { allocation: { orderId: orderA.id, amount: { amount: 19900, currency: "CNY" } } })
+    expect((await db.findOrder(orderA.id))?.status).toBe("paid")
+
+    // 散客收款单（两边都无客户）可核销到散客订单；核销到有客户的订单视为不一致
+    const guestOrder1 = await confirmedOrder(sales, 1)
+    const guestOrder2 = await confirmedOrder(sales, 1)
+    const guestReceipt = await receipts.createReceiptVoucher({ orderId: guestOrder1.id, amount: { amount: 39800, currency: "CNY" }, method: "bank" })
+    await receipts.updateReceiptVoucher(guestReceipt.id, { status: "confirmed" })
+    await expect(
+      receipts.updateReceiptVoucher(guestReceipt.id, { allocation: { orderId: orderB.id, amount: { amount: 19900, currency: "CNY" } } }),
+    ).rejects.toMatchObject({ code: "ALLOCATION_PARTY_MISMATCH", status: 409 })
+    await receipts.updateReceiptVoucher(guestReceipt.id, { allocation: { orderId: guestOrder2.id, amount: { amount: 19900, currency: "CNY" } } })
+    expect((await db.findOrder(guestOrder2.id))?.status).toBe("paid")
+
+    // 自动核销同口径：收款单挂乙、订单是甲的，确认时整单回滚并引导核对客户
+    const orderA2 = await confirmedOrder(sales, 1, a.id)
+    const mismatched = await receipts.createReceiptVoucher({ customerId: b.id, orderId: orderA2.id, amount: { amount: 19900, currency: "CNY" }, method: "bank" })
+    await expect(
+      receipts.updateReceiptVoucher(mismatched.id, { status: "confirmed" }),
+    ).rejects.toMatchObject({ code: "ALLOCATION_PARTY_MISMATCH", status: 409 })
+    expect((await receipts.findReceiptVoucher(mismatched.id)).status).toBe("draft")
+    expect((await db.findOrder(orderA2.id))?.status).toBe("confirmed")
   })
 
   it("余额收款作废后金额回退：余额还回客户、记 topup 回退流水、核销删除、订单 paid→confirmed", async () => {
@@ -360,6 +403,26 @@ describe("核销记录嵌套读端点 listAllocations", () => {
     const missing = "00000000-0000-4000-8000-000000000099"
     await expect(receipts.listAllocations(missing, { page: 1, pageSize: 20 })).rejects.toMatchObject({ status: 404 })
     await expect(payments.listAllocations(missing, { page: 1, pageSize: 20 })).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe("generatedVoucherNo 响应填充", () => {
+  it("收款确认响应带自动凭证号且能在凭证列表查到；详情/列表不带、不落库", async () => {
+    const { db, sales, receipts } = makeServices()
+    const order = await confirmedOrder(sales, 1)
+    const voucher = await receipts.createReceiptVoucher({ orderId: order.id, amount: order.total, method: "bank" })
+    expect(voucher.generatedVoucherNo).toBeUndefined()
+
+    const confirmed = await receipts.updateReceiptVoucher(voucher.id, { status: "confirmed" })
+    expect(confirmed.generatedVoucherNo).toMatch(/^记-\d{8}-\d{4}$/)
+    const found = await db.listVouchers({ page: 1, pageSize: 20, search: confirmed.generatedVoucherNo })
+    expect(found.items).toHaveLength(1)
+    expect(found.items[0]).toMatchObject({ sourceType: "receipt_voucher", sourceNo: voucher.receiptNo, status: "posted" })
+
+    const detail = await receipts.findReceiptVoucher(voucher.id)
+    expect(detail.generatedVoucherNo).toBeUndefined()
+    const list = await receipts.listReceiptVouchers({ page: 1, pageSize: 20 })
+    expect(list.items.find((v) => v.id === voucher.id)?.generatedVoucherNo).toBeUndefined()
   })
 })
 

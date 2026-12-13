@@ -1,11 +1,11 @@
 /**
  * 公网链路验证：Render API → Supabase
  * 用法：node scripts/verify-public.cjs [baseUrl]
- * 默认 https://erp-api-0fnu.onrender.com/api（免费层冷启动可能 50s+）
+ * 默认 https://erp-api-01nu.onrender.com/api（免费层冷启动可能 50s+）
  */
 const fs = require('node:fs');
 
-const BASE = (process.argv[2] || 'https://erp-api-0fnu.onrender.com/api').replace(/\/$/, '');
+const BASE = (process.argv[2] || 'https://erp-api-01nu.onrender.com/api').replace(/\/$/, '');
 const SKU = '00000000-0000-4000-8000-000000000101';
 const ORIGIN = 'https://erp-admin-eosin.vercel.app';
 

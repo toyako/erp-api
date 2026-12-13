@@ -6,7 +6,8 @@ import { ExchangeService } from "../src/application/exchange.service"
 import { InventoryService } from "../src/application/inventory.service"
 import { PurchaseService } from "../src/application/purchase.service"
 import { RmaService } from "../src/application/rma.service"
-import { SalesService, TENANT_ID } from "../src/application/sales.service"
+import { SalesService } from "../src/application/sales.service"
+import { TENANT_ID } from "../src/domain/tenant"
 import { TransferService } from "../src/application/transfer.service"
 import {
   allocatableLots,
@@ -17,7 +18,7 @@ import {
 import { addDays, dayStartMsInTimezone, todayInTimezone } from "../src/domain/timezone"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
 import { PERMISSION_KEY } from "../src/interface/http/auth.guard"
-import { ErpController } from "../src/interface/http/erp.controller"
+import { InventoryController } from "../src/interface/http/inventory.controller"
 
 /**
  * 效期管理与经营报表补齐：FEFO 分配（临期先占、无期限最后、过期跳过）、
@@ -455,7 +456,7 @@ describe("PATCH /inventory/lots/:id", () => {
       code: "NOT_FOUND",
       status: 404,
     })
-    expect(Reflect.getMetadata(PERMISSION_KEY, ErpController.prototype.updateLot)).toEqual([
+    expect(Reflect.getMetadata(PERMISSION_KEY, InventoryController.prototype.updateLot)).toEqual([
       "stock.lots:edit",
     ])
   })

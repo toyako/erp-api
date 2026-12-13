@@ -11,7 +11,7 @@ import { nextDocNo } from '../domain/doc-no';
 import { compareFefoLotOrder } from '../domain/expiry';
 import { assertTransferTransition } from '../domain/transfer-state';
 import { findWarehouseByCodeOrName, lotBelongsToWarehouse } from '../domain/warehouse-location';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 @Injectable()
 export class TransferService {

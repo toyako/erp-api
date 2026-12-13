@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { TransferService } from "../src/application/transfer.service"
-import { TENANT_ID } from "../src/application/sales.service"
+import { TENANT_ID } from "../src/domain/tenant"
 import { DomainError } from "../src/domain/ports"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
 

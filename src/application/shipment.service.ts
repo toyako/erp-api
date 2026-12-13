@@ -12,7 +12,7 @@ import { deductReservedForOrder } from '../domain/fulfill';
 import { listAllReservations } from '../domain/reservations';
 import { assertShipmentTransition } from '../domain/shipment-state';
 import { AccountingService } from './accounting.service';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 @Injectable()
 export class ShipmentService {
@@ -122,12 +122,14 @@ export class ShipmentService {
       assertShipmentTransition(shipment.status, 'shipped');
       const order = await tx.findOrder(shipment.orderId);
       if (!order) throw new DomainError('NOT_FOUND', `订单 ${shipment.orderId} 不存在`, 404);
+      let generatedVoucherNo: string | undefined;
       if (order.status === 'paid') {
         await deductReservedForOrder(tx, order);
         order.status = 'fulfilled';
         await tx.saveOrder(order);
-        // 总账：联动履约与独立履约口同一幂等键，只生成一张销售凭证
-        await this.ledger.postSalesFulfillment(tx, order);
+        // 总账：联动履约与独立履约口同一幂等键，只生成一张销售凭证；
+        // 凭证号保存后才挂回响应供前端提示跳转（不落库，订单已履约时不填）
+        generatedVoucherNo = (await this.ledger.postSalesFulfillment(tx, order))?.voucherNo;
       } else if (order.status !== 'fulfilled') {
         throw new DomainError('INVALID_STATE', `订单 ${order.orderNo} 当前 ${order.status}，不能发货`, 409);
       }
@@ -136,6 +138,7 @@ export class ShipmentService {
       shipment.trackingNo = input.trackingNo.trim();
       shipment.shippedAt = new Date().toISOString();
       await tx.saveShipment(shipment);
+      if (generatedVoucherNo) shipment.generatedVoucherNo = generatedVoucherNo;
       return shipment;
     });
   }

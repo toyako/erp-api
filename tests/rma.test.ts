@@ -71,22 +71,85 @@ describe("RmaService", () => {
     ).rejects.toMatchObject({ code: "INVALID_STATE", status: 400 })
   })
 
-  it("requested 不占余量，approved 占余量，超余量报 409", async () => {
+  it("requested 起即占余量：待审核叠加超量建单拦截，取消后释放", async () => {
     const { db, sales, rma } = makeServices()
     const sku = await firstSku(db)
     const order = await fulfilledOrder(db, sales, sku.id, 2)
 
-    // 两单 requested 各 2 件都不超（requested 不占余量）
+    // 第一单 requested 占满 2 件，第二单再申请 1 件即超量
     const first = await rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 2, reason: "甲" })
-    await rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 2, reason: "乙" })
-
-    // 审核通过第二单后余量归零，再建 1 件就超了
-    const second = (await rma.listRmas({ page: 1, pageSize: 20 })).items.find((x) => x.reason === "乙")!
-    await rma.approveRma(second.id)
     await expect(
-      rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 1, reason: "丙" })
-    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 })
-    expect(first.status).toBe("requested")
+      rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 1, reason: "乙" })
+    ).rejects.toMatchObject({ code: "RETURN_QUANTITY_EXCEEDED", status: 409 })
+
+    // 取消第一单释放余量后可重新申请；驳回同样释放
+    await rma.cancelRma(first.id)
+    const second = await rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 2, reason: "乙" })
+    await rma.rejectRma(second.id, "不符合退货条件")
+    const third = await rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 2, reason: "丙" })
+    expect(third.status).toBe("requested")
+  })
+
+  it("审核复查余量：存量脏数据累计超量时审核拦截", async () => {
+    const { db, sales, rma } = makeServices()
+    const sku = await firstSku(db)
+    const order = await fulfilledOrder(db, sales, sku.id, 2)
+    const legit = await rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 2, reason: "正常单" })
+    await rma.approveRma(legit.id)
+    // 绕过建单校验直存一单超量待审核单（模拟并发/存量脏数据）
+    const dirtyId = "00000000-0000-4000-8000-000000000777"
+    await db.saveRma({
+      id: dirtyId,
+      tenantId: "00000000-0000-4000-8000-000000000001",
+      rmaNo: "RMA-DIRTY-001",
+      orderId: order.id,
+      skuId: sku.id,
+      quantity: 1,
+      reason: "脏数据",
+      status: "requested",
+      refundAmount: { amount: 19900, currency: "CNY" },
+      rejectReason: null,
+      createdAt: new Date().toISOString(),
+      receivedAt: null,
+    })
+    await expect(rma.approveRma(dirtyId)).rejects.toMatchObject({
+      code: "RETURN_QUANTITY_EXCEEDED",
+      status: 409,
+    })
+    expect((await rma.findRma(dirtyId)).status).toBe("requested")
+  })
+
+  it("退货限已送达：有发货单未送达拦截，送达后放行，无发货单历史单放行", async () => {
+    const { db, sales, rma } = makeServices()
+    const sku = await firstSku(db)
+    const order = await fulfilledOrder(db, sales, sku.id, 2)
+    // 无发货单（直达履约）兼容放行
+    const legacy = await rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 1, reason: "历史单" })
+    expect(legacy.status).toBe("requested")
+    await rma.cancelRma(legacy.id)
+
+    const shipment = {
+      id: "00000000-0000-4000-8000-000000000801",
+      tenantId: "00000000-0000-4000-8000-000000000001",
+      shipmentNo: "SHP-TEST-001",
+      orderId: order.id,
+      orderNo: order.orderNo,
+      status: "shipped" as const,
+      lines: [{ skuId: sku.id, quantity: 2, batchCode: null }],
+      carrier: "顺丰",
+      trackingNo: "SF001",
+      createdAt: new Date().toISOString(),
+      shippedAt: new Date().toISOString(),
+      deliveredAt: null,
+    }
+    await db.saveShipment(shipment)
+    await expect(
+      rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 1, reason: "未送达" })
+    ).rejects.toMatchObject({ code: "INVALID_STATE", status: 409 })
+
+    await db.saveShipment({ ...shipment, status: "delivered" as const, deliveredAt: new Date().toISOString() })
+    const after = await rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 1, reason: "已送达" })
+    expect(after.status).toBe("requested")
   })
 
   it("取消的不占余量：取消后可退额度回来", async () => {

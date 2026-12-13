@@ -16,7 +16,7 @@
  *
  * 清空模式：DEMO_RESET_MODE=empty 时只清库、不跑种子，得到真正空库；
  * 此时保留租户行（tenant）与登录账号（principal），其余 32 张业务表全部删空。
- * 租户 id 是代码里写死的默认租户（src/application/sales.service.ts 的 TENANT_ID），
+ * 租户 id 是代码里写死的默认租户（src/domain/tenant.ts 的 TENANT_ID），
  * 账号是 admin/sales/viewer——删了这两张表，演示站就登不进去、建单也会断外键。
  * 默认不设 DEMO_RESET_MODE 时保持老行为：清库 + 跑种子。
  */

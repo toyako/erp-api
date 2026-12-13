@@ -53,7 +53,7 @@ import {
   type VoucherListQuery,
 } from '../domain/ports';
 import { compareLotOrder } from '../domain/expiry';
-import { TENANT_ID } from '../application/sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 interface State {
   credentials: Record<string, string>;
@@ -501,7 +501,8 @@ export class InMemoryDatabase extends DatabasePort {
 
   async saveQuotation(quotation: Quotation) {
     const i = this.state.quotations.findIndex((q) => q.id === quotation.id);
-    const copy = { ...quotation };
+    // validUntil 缺省归一为 null，与 Prisma 适配器读回形状一致（null = 不过期）
+    const copy = { ...quotation, validUntil: quotation.validUntil ?? null };
     if (i >= 0) this.state.quotations[i] = copy;
     else this.state.quotations.push(copy);
   }
@@ -539,7 +540,8 @@ export class InMemoryDatabase extends DatabasePort {
 
   async saveReceipt(receipt: GoodsReceipt) {
     const i = this.state.receipts.findIndex((r) => r.id === receipt.id);
-    const copy = { ...receipt, lines: receipt.lines.map((l) => ({ ...l })) };
+    // status 缺省归一为 posted，与 Prisma 列默认值 / 读回形状一致
+    const copy = { ...receipt, status: receipt.status ?? 'posted', lines: receipt.lines.map((l) => ({ ...l })) };
     if (i >= 0) this.state.receipts[i] = copy;
     else this.state.receipts.push(copy);
   }

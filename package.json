@@ -2,12 +2,16 @@
   "name": "@erp/api",
   "version": "0.1.0",
   "private": true,
+  "description": "ERP 平台后端：NestJS 四层架构（interface/application/domain/infrastructure）+ Prisma + PostgreSQL，进销存与财务一体，业务单据自动生成会计凭证",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "node dist/main.js",
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {

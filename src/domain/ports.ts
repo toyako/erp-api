@@ -41,6 +41,7 @@ import type {
   Transfer,
   Warehouse,
 } from '@erp/contracts';
+import { ERROR_CODE_HTTP_STATUS, type ErrorCode } from '@erp/contracts';
 
 /** 核销记录列表过滤：按单据（docId + docType）或按被核销订单查；order 缺省倒序 */
 export type AllocationListQuery = {
@@ -84,25 +85,25 @@ export type VoucherListQuery = {
   sourceEvent?: string;
 };
 
-export type DomainErrorCode =
-  | 'NOT_FOUND'
-  | 'INSUFFICIENT_STOCK'
-  | 'INSUFFICIENT_BALANCE'
-  | 'CREDIT_LIMIT_EXCEEDED'
-  | 'INVALID_STATE'
-  | 'UNAUTHORIZED'
-  | 'CONFLICT'
-  | 'FORBIDDEN';
+/** 错误码唯一真源在 @erp/contracts（ErrorCodeSchema），api 不再手写一份枚举 */
+export type DomainErrorCode = ErrorCode;
 
-/** 纯领域异常，不依赖任何 Web 框架；由 interface 层统一转换为 HTTP 响应 */
+/**
+ * 纯领域异常，不依赖任何 Web 框架；由 interface 层统一转换为 HTTP 响应。
+ * status 缺省取契约的 ERROR_CODE_HTTP_STATUS；显式传 status 只用于语义
+ * 例外（如 INVALID_STATE 表示状态冲突时 409），FORBIDDEN 恒 403 不许覆盖。
+ */
 export class DomainError extends Error {
+  readonly status: number;
+
   constructor(
     readonly code: DomainErrorCode,
     message: string,
-    readonly status: number,
+    status?: number,
   ) {
     super(message);
     this.name = 'DomainError';
+    this.status = status ?? ERROR_CODE_HTTP_STATUS[code];
   }
 }
 

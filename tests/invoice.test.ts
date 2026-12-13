@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it } from "vitest"
 import { InvoiceService } from "../src/application/invoice.service"
+import { RmaService } from "../src/application/rma.service"
 import { SalesService } from "../src/application/sales.service"
 import { InMemoryDatabase } from "../src/infrastructure/in-memory.database"
 import { paidOrder } from "./finance-helpers"
@@ -99,7 +100,7 @@ describe("InvoiceService", () => {
     ).rejects.toMatchObject({ code: "INVALID_STATE", status: 400 })
     await expect(
       invoice.createInvoice({ orderId: paid.id, amount: { amount: 19901, currency: "CNY" } }),
-    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 })
+    ).rejects.toMatchObject({ code: "INVOICE_AMOUNT_EXCEEDED", status: 409 })
   })
 
   it("一单可多张：累计不超过订单总额；作废/取消释放额度", async () => {
@@ -112,7 +113,7 @@ describe("InvoiceService", () => {
     expect(second.status).toBe("draft")
     await expect(
       invoice.createInvoice({ orderId: order.id, amount: { amount: 1, currency: "CNY" } }),
-    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 })
+    ).rejects.toMatchObject({ code: "INVOICE_AMOUNT_EXCEEDED", status: 409 })
 
     // 作废只针对已开票的单：先开票再作废，额度释放
     await invoice.issueInvoice(first.id)
@@ -121,11 +122,41 @@ describe("InvoiceService", () => {
     expect(third.status).toBe("draft")
     await expect(
       invoice.createInvoice({ orderId: order.id, amount: { amount: 1, currency: "CNY" } }),
-    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 })
+    ).rejects.toMatchObject({ code: "INVOICE_AMOUNT_EXCEEDED", status: 409 })
 
     await invoice.cancelInvoice(second.id)
     const fourth = await invoice.createInvoice({ orderId: order.id, amount: { amount: 19900, currency: "CNY" } })
     expect(fourth.status).toBe("draft")
+  })
+
+  it("可开票额扣退货退款：订单 ¥398 退货退款 ¥199 后只能再开 ¥199，超额报 INVOICE_AMOUNT_EXCEEDED 并写清剩余", async () => {
+    const { db, sales, invoice } = makeServices()
+    const rma = new RmaService(db)
+    const sku = await firstSku(db)
+    const order = await paidOrder(db, sales, sku.id, 2)
+    await sales.fulfillOrder(order.id)
+    const created = await rma.createRma({ orderId: order.id, skuId: sku.id, quantity: 1, reason: "质量问题" })
+    await rma.approveRma(created.id)
+    await rma.receiveRma(created.id)
+    await rma.refundRma(created.id)
+
+    await expect(
+      invoice.createInvoice({ orderId: order.id, amount: { amount: 19901, currency: "CNY" } }),
+    ).rejects.toMatchObject({
+      code: "INVOICE_AMOUNT_EXCEEDED",
+      status: 409,
+      message: expect.stringContaining("可开剩余 ¥199.00"),
+    })
+    const ok = await invoice.createInvoice({ orderId: order.id, amount: { amount: 19900, currency: "CNY" } })
+    expect(ok.status).toBe("draft")
+    // 已开满扣除退款后的额度，再开 1 分也超额，剩余为 0
+    await expect(
+      invoice.createInvoice({ orderId: order.id, amount: { amount: 1, currency: "CNY" } }),
+    ).rejects.toMatchObject({
+      code: "INVOICE_AMOUNT_EXCEEDED",
+      status: 409,
+      message: expect.stringContaining("可开剩余 ¥0.00"),
+    })
   })
 
   it("状态机：draft→issued 记 issuedAt；issued→voided；draft→cancelled；非法流转 409", async () => {

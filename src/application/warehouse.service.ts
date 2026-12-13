@@ -7,7 +7,7 @@ import type {
   Warehouse,
 } from '@erp/contracts';
 import { DatabasePort, DomainError } from '../domain/ports';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 @Injectable()
 export class WarehouseService {

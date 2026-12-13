@@ -1,8 +1,6 @@
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import { Observable, tap } from 'rxjs';
-import { DatabasePort } from '../../domain/ports';
-import { TENANT_ID } from '../../application/sales.service';
+import { AuditService } from '../../application/audit.service';
 
 /**
  * 操作审计拦截器（GAP 批第 5 项）：横切所有写接口（POST/PATCH/DELETE），
@@ -71,7 +69,7 @@ function docNoOf(data: unknown): string | null {
 
 @Injectable()
 export class AuditInterceptor implements NestInterceptor {
-  constructor(private readonly db: DatabasePort) {}
+  constructor(private readonly audit: AuditService) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const req = context.switchToHttp().getRequest<AuditRequest>();
@@ -100,15 +98,12 @@ export class AuditInterceptor implements NestInterceptor {
         : 'admin';
     const detail = JSON.stringify(redact(req.body ?? {})).slice(0, 500);
     const entityId = docNoOf(data);
-    await this.db.saveAuditEvent({
-      id: randomUUID(),
-      tenantId: TENANT_ID,
+    await this.audit.record({
       actorId: actor,
       action: `${method} ${path}`,
       targetType: entityOf(path),
       targetId: entityId,
-      payload: { detail },
-      createdAt: new Date().toISOString(),
+      detail,
     });
   }
 }

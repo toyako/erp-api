@@ -35,7 +35,7 @@ import {
 import { nextDocNo } from '../domain/doc-no';
 import { todayInTimezone } from '../domain/timezone';
 import { assertVoucherTransition } from '../domain/voucher-state';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 /**
  * 凭证 createdAt 进程内单调递增（毫秒）：列表倒序与明细账升序都靠它定序，
@@ -336,15 +336,29 @@ export class AccountingService {
    * 红冲一张已记账凭证（须在事务内调用）：另建借贷互换的反向凭证（posted），
    * 原凭证状态不动、只回填 reversedById。已红冲 / 非 posted / 红冲凭证本身再红冲均 409。
    * summary 缺省「红冲 {原凭证号} {原摘要}」，手工红冲可传自定义摘要。
+   * options.manualOnly 为手工红冲入口的内部标记：只允许 manual 来源凭证，
+   * 系统自动凭证（sourceType 非 manual）抛 VOUCHER_NOT_REVERSIBLE，引导作废
+   * 来源单据自动红冲；业务作废走 reverseBySource / reverseAllBySource 时
+   * 不带此标记，自动红冲路径不受影响。
    */
   async reverseVoucherInTransaction(
     tx: DatabasePort,
     voucherId: string,
     actor: string,
     summary?: string,
+    options?: { manualOnly?: boolean },
   ): Promise<AccountingVoucher> {
     const original = await tx.findVoucher(voucherId);
     if (!original) throw new DomainError('NOT_FOUND', `会计凭证 ${voucherId} 不存在`, 404);
+    if (options?.manualOnly && original.sourceType !== 'manual') {
+      throw new DomainError(
+        'VOUCHER_NOT_REVERSIBLE',
+        original.sourceType === 'reversal'
+          ? `红冲凭证 ${original.voucherNo} 不可再红冲；如需更正，请作废来源单据（如收款单/付款单），凭证会自动红冲`
+          : `系统凭证 ${original.voucherNo} 不能直接红冲，请作废来源单据（如收款单/付款单），凭证会自动红冲`,
+        409,
+      );
+    }
     if (original.sourceType === 'reversal') {
       throw new DomainError('INVALID_STATE', `红冲凭证 ${original.voucherNo} 不可再红冲`, 409);
     }
@@ -505,14 +519,18 @@ export class AccountingService {
     });
   }
 
-  /** 手工红冲入口（POST /finance/vouchers/:id/reversals）：整单一个事务 */
+  /**
+   * 手工红冲入口（POST /finance/vouchers/:id/reversals）：整单一个事务。
+   * 只允许 manual 来源凭证；系统自动凭证带 manualOnly 标记被拦，
+   * 须作废来源单据触发自动红冲，避免账实脱节（凭证冲了、单据还在）。
+   */
   async createVoucherReversal(
     id: string,
     input: CreateVoucherReversalRequest,
     actor: string,
   ): Promise<AccountingVoucher> {
     return this.db.runInTransaction((tx) =>
-      this.reverseVoucherInTransaction(tx, id, actor, input.summary),
+      this.reverseVoucherInTransaction(tx, id, actor, input.summary, { manualOnly: true }),
     );
   }
 

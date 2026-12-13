@@ -108,6 +108,39 @@ describe("StocktakeService", () => {
     // 的不变量始终成立，订单短缺在履约时暴露，而不是留总量 < 占用的坏账
   })
 
+  it("盘点期间库存变动确认被拦 STOCKTAKE_STALE 并指出变动批次；仅占用变化不算过期", async () => {
+    const { db, sales, stocktake } = makeServices()
+    const sku = await firstSku(db)
+    const lot = await firstLot(db)
+    const created = await stocktake.createStocktake({ lotId: lot.id, countedQty: 98 })
+    expect(created.systemQty).toBe(100)
+
+    // 模拟盘点期间出库 5 件：批次总量 100 -> 95，建单快照基数已过期
+    await db.saveLot({ ...lot, totalQty: 95, availableQty: 95 })
+    await expect(stocktake.confirmStocktake(created.id)).rejects.toMatchObject({
+      code: "STOCKTAKE_STALE",
+      status: 409,
+      message: expect.stringContaining("盘点期间库存已变动，请重新盘点后再确认"),
+    })
+    await expect(stocktake.confirmStocktake(created.id)).rejects.toMatchObject({
+      message: expect.stringContaining(lot.batchCode),
+    })
+    // 被拦后盘点单仍是草稿、库存未被实盘数覆盖
+    expect((await stocktake.findStocktake(created.id)).status).toBe("draft")
+    expect((await db.findLot(lot.id))!.totalQty).toBe(95)
+
+    // 库存恢复到建单基数后，仅新增占用（下单占 3 件，总量不变）不算过期，
+    // 确认仍按实盘为准：总量 98、占用 min(3, 98)=3、可用 95
+    await db.saveLot({ ...lot, totalQty: 100, availableQty: 100, reservedQty: 0 })
+    await sales.createOrder({ lines: [{ skuId: sku.id, quantity: 3 }] })
+    const done = await stocktake.confirmStocktake(created.id)
+    expect(done.status).toBe("confirmed")
+    const after = await db.findLot(lot.id)
+    expect(after!.totalQty).toBe(98)
+    expect(after!.reservedQty).toBe(3)
+    expect(after!.availableQty).toBe(95)
+  })
+
   it("取消不动库存；查不到的盘点单报 404；列表分页与倒序", async () => {
     const { db, stocktake } = makeServices()
     const lot = await firstLot(db)

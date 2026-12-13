@@ -8,7 +8,7 @@ import {
   type RolePermission,
 } from '@erp/contracts';
 import { DatabasePort, DomainError } from '../domain/ports';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 const ALL_KEYS = [...PERMISSION_KEYS] as PermissionKey[];
 const VIEW_KEYS = PERMISSION_FEATURES.map((f) => `${f.feature}:view` as PermissionKey);

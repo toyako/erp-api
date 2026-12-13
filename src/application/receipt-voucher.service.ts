@@ -15,7 +15,7 @@ import { allocatedSum, netDue, remainingDue } from '../domain/finance';
 import { assertTransition } from '../domain/order-state';
 import { assertReceiptVoucherTransition } from '../domain/receipt-voucher-state';
 import { AccountingService } from './accounting.service';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 /** 销售订单可核销的状态：已确认或已付款；草稿 / 已取消 / 已履约不可核销 */
 const ALLOCATABLE_ORDER_STATUSES: readonly SalesOrder['status'][] = ['confirmed', 'paid'];
@@ -112,8 +112,12 @@ export class ReceiptVoucherService {
       let voucher = await this.requireReceiptVoucherTx(tx, id);
       if (input.status === 'confirmed') voucher = await this.confirmInTransaction(tx, voucher);
       else if (input.status === 'voided') voucher = await this.voidInTransaction(tx, voucher);
+      // generatedVoucherNo 只挂本次确认的响应、不落库：核销再保存前先摘下，返回时挂回
+      const generatedVoucherNo = voucher.generatedVoucherNo;
+      delete voucher.generatedVoucherNo;
       if (input.allocation) voucher = await this.allocateInTransaction(tx, voucher, input.allocation);
-      return this.withAllocated(tx, voucher);
+      const result = await this.withAllocated(tx, voucher);
+      return generatedVoucherNo ? { ...result, generatedVoucherNo } : result;
     });
   }
 
@@ -166,8 +170,10 @@ export class ReceiptVoucherService {
     voucher.confirmedAt = now;
     await tx.saveReceiptVoucher(voucher);
     const allocated = voucher.orderId ? await this.autoAllocate(tx, voucher) : 0;
-    // 总账：借银行 / 现金 / 预收（余额），贷应收（已核销）/ 预收（未核销），同事务生成
-    await this.ledger.postReceiptConfirmed(tx, voucher, allocated);
+    // 总账：借银行 / 现金 / 预收（余额），贷应收（已核销）/ 预收（未核销），同事务生成；
+    // 凭证号挂回响应供前端提示跳转（保存已在前面完成，此字段不落库）
+    const generated = await this.ledger.postReceiptConfirmed(tx, voucher, allocated);
+    if (generated) voucher.generatedVoucherNo = generated.voucherNo;
     return voucher;
   }
 
@@ -181,6 +187,9 @@ export class ReceiptVoucherService {
     const order = await tx.findOrder(voucher.orderId as string);
     if (!order) return 0;
     if (!ALLOCATABLE_ORDER_STATUSES.includes(order.status)) return 0;
+    // 自动核销与手动核销同口径：收款单客户与订单客户不一致时整单确认回滚，
+    // 引导核对客户（草稿单可作废后按正确客户重建），不把钱核销到别家订单上。
+    await this.assertAllocationPartyMatches(tx, voucher, order);
     const net = netDue(order.total.amount, await this.refundedForOrder(tx, order.id));
     const allocated = allocatedSum(await this.allocationsForOrder(tx, order.id));
     const remaining = remainingDue(net, allocated);
@@ -206,8 +215,9 @@ export class ReceiptVoucherService {
   /**
    * 手动核销：收款单须 confirmed；核销金额 > 0（Zod 已保证）、≤ 单据未核销余额、
    * ≤ 订单剩余应收；订单须 confirmed 或 paid；满额同样把订单推到 paid。
-   * 注：任务列出的校验只含以上几条——挂单收款单的手动核销不强制与单据 orderId
-   * 一致（预收单本就无 orderId，核销时才指定订单），以任务清单为准。
+   * 收款单客户须与订单客户一致（散客口径：两边都无客户放行，一边有一边无
+   * 视为不一致），不一致抛 ALLOCATION_PARTY_MISMATCH 引导核对客户——
+   * 预收单核销时才指定订单，但只能核销到同一客户的订单。
    */
   private async allocateInTransaction(
     tx: DatabasePort,
@@ -219,6 +229,7 @@ export class ReceiptVoucherService {
     }
     const order = await tx.findOrder(allocation.orderId);
     if (!order) throw new DomainError('NOT_FOUND', `订单 ${allocation.orderId} 不存在`, 404);
+    await this.assertAllocationPartyMatches(tx, voucher, order);
     if (!ALLOCATABLE_ORDER_STATUSES.includes(order.status)) {
       throw new DomainError(
         'INVALID_STATE',
@@ -339,6 +350,30 @@ export class ReceiptVoucherService {
       await this.ledger.reverseAllBySource(tx, 'receipt_voucher', voucher.id);
     }
     return voucher;
+  }
+
+  /**
+   * 核销客户校验（手动 / 自动同口径）：收款单客户与订单客户须一致；
+   * 两边都无客户（散客）放行，一边有一边无视为不一致。
+   */
+  private async assertAllocationPartyMatches(
+    tx: DatabasePort,
+    voucher: ReceiptVoucher,
+    order: SalesOrder,
+  ): Promise<void> {
+    const voucherCustomerId = voucher.customerId ?? null;
+    const orderCustomerId = order.customerId ?? null;
+    if (voucherCustomerId === orderCustomerId) return;
+    const label = async (customerId: string | null): Promise<string> => {
+      if (!customerId) return '散客（无客户）';
+      const customer = await tx.findCustomer(customerId);
+      return customer ? customer.name : '未知客户';
+    };
+    throw new DomainError(
+      'ALLOCATION_PARTY_MISMATCH',
+      `收款单 ${voucher.receiptNo} 的客户（${await label(voucherCustomerId)}）与订单 ${order.orderNo} 的客户（${await label(orderCustomerId)}）不一致，请核对客户后再核销`,
+      409,
+    );
   }
 
   /**

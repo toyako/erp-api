@@ -9,7 +9,7 @@ import type {
 } from '@erp/contracts';
 import { DatabasePort, DomainError } from '../domain/ports';
 import { DEFAULT_CHANNEL, resolveUnitPrice } from '../domain/pricing';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 @Injectable()
 export class PriceTierService {

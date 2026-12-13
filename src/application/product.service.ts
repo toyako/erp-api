@@ -9,9 +9,10 @@ import type {
   Sku,
   Spu,
   UpdatePriceRequest,
+  UpdateSkuRequest,
 } from '@erp/contracts';
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
-import { TENANT_ID } from './sales.service';
+import { TENANT_ID } from '../domain/tenant';
 
 /**
  * 商品与价格档案：SKU 新建（编码查重、SPU 须存在）与价格新建/改价。
@@ -21,6 +22,26 @@ import { TENANT_ID } from './sales.service';
 @Injectable()
 export class ProductService {
   constructor(private readonly db: DatabasePort) {}
+
+  listSkus(params: PageQueryParams) {
+    return this.db.listSkus(params);
+  }
+
+  /** SKU 编辑/上下架：找不到报 404 */
+  async updateSku(id: string, input: UpdateSkuRequest): Promise<Sku> {
+    const found = await this.db.findSku(id);
+    if (!found) throw new DomainError('NOT_FOUND', `SKU ${id} 不存在`, 404);
+    const merged: Sku = {
+      ...found,
+      spec: input.spec ?? found.spec,
+      unit: input.unit ?? found.unit,
+      enabled: input.enabled ?? found.enabled,
+    };
+    // cost 传 null 表示清除成本价（回未维护），须用 !== undefined 判，不能用 ??（null 会被 ?? 吞掉）
+    if (input.cost !== undefined) merged.cost = input.cost;
+    await this.db.saveSku(merged);
+    return merged;
+  }
 
   listSpus(params: PageQueryParams) {
     return this.db.listSpus(params);
