@@ -245,6 +245,7 @@ export class QuotationService {
       order.lines.some((line, index) => {
         const quoted = quotation.lines[index];
         return (
+          !quoted ||
           line.skuId !== quoted.skuId ||
           line.quantity !== quoted.quantity ||
           line.unitPrice.amount !== quoted.unitPrice.amount ||
