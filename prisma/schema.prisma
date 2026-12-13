@@ -625,3 +625,49 @@ model Exchange {
   @@index([tenantId, status])
   @@map("exchanges")
 }
+
+/// 会计凭证（总账）：业务事件自动生成已记账凭证，手工凭证 draft -> approved -> posted；
+/// 幂等键 (sourceType, sourceId, sourceEvent) 由 service 层查重（手工 / 红冲 sourceEvent 为 null，
+/// 不建唯一约束）；reversalOfId 指向被红冲原凭证，reversedById 指向红冲本凭证的反向凭证。
+model AccountingVoucher {
+  id             String   @id @default(uuid())
+  tenantId       String   @map("tenant_id")
+  voucherNo      String   @unique @map("voucher_no")
+  voucherDate    DateTime @map("voucher_date") @db.Date
+  summary        String
+  sourceType     String   @map("source_type")
+  sourceId       String?  @map("source_id")
+  sourceNo       String?  @map("source_no")
+  sourceEvent    String?  @map("source_event")
+  status         String
+  totalDebit     Int      @map("total_debit")
+  totalCredit    Int      @map("total_credit")
+  currency       String   @db.Char(3)
+  maker          String
+  approver       String?
+  poster         String?
+  reversalOfId   String?  @map("reversal_of_id")
+  reversedById   String?  @map("reversed_by_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @map("updated_at")
+
+  @@index([tenantId, status])
+  @@index([sourceType, sourceId])
+  @@map("accounting_vouchers")
+}
+
+/// 会计凭证分录行：借贷分列（分，整数），恰一侧大于 0；accountName 为生成时科目名快照
+model AccountingVoucherLine {
+  id          String  @id @default(uuid())
+  voucherId   String  @map("voucher_id")
+  accountCode String  @map("account_code")
+  accountName String  @map("account_name")
+  debit       Int
+  credit      Int
+  currency    String  @db.Char(3)
+  summary     String?
+  sort        Int     @default(0)
+
+  @@index([voucherId])
+  @@map("accounting_voucher_lines")
+}

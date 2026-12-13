@@ -14,6 +14,7 @@ import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { nextDocNo } from '../domain/doc-no';
 import { assertRmaTransition } from '../domain/rma-state';
 import { resolveDefaultLocationCode } from '../domain/warehouse-location';
+import { AccountingService } from './accounting.service';
 import { TENANT_ID } from './sales.service';
 
 /** 占可退余量的状态：已审核、已收货、已退款；requested / rejected / cancelled 不占余量 */
@@ -24,7 +25,11 @@ const EXCHANGE_COUNTED_STATUSES: readonly ExchangeStatus[] = ['approved', 'recei
 
 @Injectable()
 export class RmaService {
-  constructor(private readonly db: DatabasePort) {}
+  private readonly ledger: AccountingService;
+
+  constructor(private readonly db: DatabasePort) {
+    this.ledger = new AccountingService(db);
+  }
 
   listRmas(params: PageQueryParams) {
     return this.db.listRmas(params);
@@ -133,17 +138,23 @@ export class RmaService {
       rma.status = 'received';
       rma.receivedAt = new Date().toISOString();
       await tx.saveRma(rma);
+      // 总账：成本冲回（借库存商品 / 贷主营业务成本），无成本价不生成
+      await this.ledger.postRmaReceived(tx, rma);
       return rma;
     });
   }
 
-  /** 确认退款：只改状态，不接真实支付 */
+  /** 确认退款：只改状态，不接真实支付；总账收入冲回与改状态同事务 */
   async refundRma(id: string): Promise<Rma> {
-    const rma = await this.requireRma(id);
-    assertRmaTransition(rma.status, 'refunded');
-    rma.status = 'refunded';
-    await this.db.saveRma(rma);
-    return rma;
+    return this.db.runInTransaction(async (tx) => {
+      const rma = await tx.findRma(id);
+      if (!rma) throw new DomainError('NOT_FOUND', `退货单 ${id} 不存在`, 404);
+      assertRmaTransition(rma.status, 'refunded');
+      rma.status = 'refunded';
+      await tx.saveRma(rma);
+      await this.ledger.postRmaRefund(tx, rma);
+      return rma;
+    });
   }
 
   async cancelRma(id: string): Promise<Rma> {

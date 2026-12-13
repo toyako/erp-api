@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type {
+  AccountingVoucher,
   Allocation,
   ApprovalInstance,
   ApprovalLevel,
@@ -55,6 +56,7 @@ import {
   type ApprovalRecordListQuery,
   type Page,
   type StockReservationListQuery,
+  type VoucherListQuery,
 } from '../domain/ports';
 
 type Client = PrismaClient | Prisma.TransactionClient;
@@ -120,6 +122,41 @@ type AllocationRow = {
   amount: number;
   currency: string;
   createdAt: Date;
+};
+
+type AccountingVoucherRow = {
+  id: string;
+  tenantId: string;
+  voucherNo: string;
+  voucherDate: Date;
+  summary: string;
+  sourceType: string;
+  sourceId: string | null;
+  sourceNo: string | null;
+  sourceEvent: string | null;
+  status: string;
+  totalDebit: number;
+  totalCredit: number;
+  currency: string;
+  maker: string;
+  approver: string | null;
+  poster: string | null;
+  reversalOfId: string | null;
+  reversedById: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+type AccountingVoucherLineRow = {
+  id: string;
+  voucherId: string;
+  accountCode: string;
+  accountName: string;
+  debit: number;
+  credit: number;
+  currency: string;
+  summary: string | null;
+  sort: number;
 };
 
 /** 审批三表行记录形状（照抄 AllocationRow 的做法，免得 stub 客户端下 row 落到 unknown） */
@@ -295,6 +332,42 @@ function toAllocation(row: AllocationRow): Allocation {
     orderId: row.orderId,
     amount: { amount: row.amount, currency: row.currency },
     createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function toAccountingVoucher(
+  row: AccountingVoucherRow,
+  lines: AccountingVoucherLineRow[],
+): AccountingVoucher {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    voucherNo: row.voucherNo,
+    // DATE 列 Prisma 读写都是 UTC 午夜的 Date，对外一律 YYYY-MM-DD（与 expiryDate 同口径）
+    voucherDate: row.voucherDate.toISOString().slice(0, 10),
+    summary: row.summary,
+    sourceType: row.sourceType as AccountingVoucher['sourceType'],
+    sourceId: row.sourceId,
+    sourceNo: row.sourceNo,
+    sourceEvent: row.sourceEvent,
+    status: row.status as AccountingVoucher['status'],
+    lines: lines.map((line) => ({
+      id: line.id,
+      accountCode: line.accountCode,
+      accountName: line.accountName,
+      debit: { amount: line.debit, currency: line.currency },
+      credit: { amount: line.credit, currency: line.currency },
+      ...(line.summary !== null ? { summary: line.summary } : {}),
+    })),
+    totalDebit: { amount: row.totalDebit, currency: row.currency },
+    totalCredit: { amount: row.totalCredit, currency: row.currency },
+    maker: row.maker,
+    approver: row.approver,
+    poster: row.poster,
+    reversalOfId: row.reversalOfId,
+    reversedById: row.reversedById,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
 
@@ -2164,6 +2237,101 @@ export class PrismaDatabase extends DatabasePort {
   async findQuotation(id: string) {
     const row = await this.client.quotation.findUnique({ where: { id } });
     return row ? this.hydrateQuotation(row) : null;
+  }
+
+  /** 会计凭证列表：过滤与 InMemory 同口径；createdAt 倒序、id 次序（确定排序） */
+  async listVouchers(params: PageQueryParams, query?: VoucherListQuery) {
+    const kw = params.search?.trim();
+    const where = {
+      ...(query?.status ? { status: query.status } : {}),
+      ...(query?.sourceType ? { sourceType: query.sourceType } : {}),
+      ...(query?.sourceId ? { sourceId: query.sourceId } : {}),
+      ...(query?.sourceEvent ? { sourceEvent: query.sourceEvent } : {}),
+      ...(kw
+        ? {
+            OR: [
+              { voucherNo: { contains: kw, mode: 'insensitive' as const } },
+              { summary: { contains: kw, mode: 'insensitive' as const } },
+              { sourceNo: { contains: kw, mode: 'insensitive' as const } },
+            ],
+          }
+        : {}),
+    };
+    const [rows, total]: [AccountingVoucherRow[], number] = await Promise.all([
+      this.client.accountingVoucher.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        ...pageArgs(params),
+      }),
+      this.client.accountingVoucher.count({ where }),
+    ]);
+    const lines: AccountingVoucherLineRow[] = await this.client.accountingVoucherLine.findMany({
+      where: { voucherId: { in: rows.map((r) => r.id) } },
+      orderBy: { sort: 'asc' },
+    });
+    const byVoucher = new Map<string, AccountingVoucherLineRow[]>();
+    for (const line of lines) {
+      const arr = byVoucher.get(line.voucherId) ?? [];
+      arr.push(line);
+      byVoucher.set(line.voucherId, arr);
+    }
+    return toPage(rows.map((r) => toAccountingVoucher(r, byVoucher.get(r.id) ?? [])), total, params);
+  }
+
+  async findVoucher(id: string) {
+    const row: AccountingVoucherRow | null = await this.client.accountingVoucher.findUnique({
+      where: { id },
+    });
+    if (!row) return null;
+    const lines: AccountingVoucherLineRow[] = await this.client.accountingVoucherLine.findMany({
+      where: { voucherId: id },
+      orderBy: { sort: 'asc' },
+    });
+    return toAccountingVoucher(row, lines);
+  }
+
+  async saveVoucher(voucher: AccountingVoucher) {
+    const data = {
+      tenantId: voucher.tenantId,
+      voucherNo: voucher.voucherNo,
+      voucherDate: new Date(`${voucher.voucherDate}T00:00:00.000Z`),
+      summary: voucher.summary,
+      sourceType: voucher.sourceType,
+      sourceId: voucher.sourceId,
+      sourceNo: voucher.sourceNo,
+      sourceEvent: voucher.sourceEvent,
+      status: voucher.status,
+      totalDebit: voucher.totalDebit.amount,
+      totalCredit: voucher.totalCredit.amount,
+      currency: voucher.totalDebit.currency,
+      maker: voucher.maker,
+      approver: voucher.approver,
+      poster: voucher.poster,
+      reversalOfId: voucher.reversalOfId,
+      reversedById: voucher.reversedById,
+      createdAt: new Date(voucher.createdAt),
+      updatedAt: new Date(voucher.updatedAt),
+    };
+    await this.client.accountingVoucher.upsert({
+      where: { id: voucher.id },
+      create: { id: voucher.id, ...data },
+      update: data,
+    });
+    // schema 未定义反向关系字段，行项单独写入（照抄 saveOrder 的做法）
+    await this.client.accountingVoucherLine.deleteMany({ where: { voucherId: voucher.id } });
+    await this.client.accountingVoucherLine.createMany({
+      data: voucher.lines.map((line, index) => ({
+        id: line.id,
+        voucherId: voucher.id,
+        accountCode: line.accountCode,
+        accountName: line.accountName,
+        debit: line.debit.amount,
+        credit: line.credit.amount,
+        currency: line.debit.currency,
+        summary: line.summary ?? null,
+        sort: index,
+      })),
+    });
   }
 
   /** 用交互式事务保证「占库存 + 建订单」原子性；回调拿到事务内句柄 */

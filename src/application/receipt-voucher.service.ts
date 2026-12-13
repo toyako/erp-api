@@ -14,6 +14,7 @@ import { nextDocNo } from '../domain/doc-no';
 import { allocatedSum, netDue, remainingDue } from '../domain/finance';
 import { assertTransition } from '../domain/order-state';
 import { assertReceiptVoucherTransition } from '../domain/receipt-voucher-state';
+import { AccountingService } from './accounting.service';
 import { TENANT_ID } from './sales.service';
 
 /** 销售订单可核销的状态：已确认或已付款；草稿 / 已取消 / 已履约不可核销 */
@@ -21,7 +22,11 @@ const ALLOCATABLE_ORDER_STATUSES: readonly SalesOrder['status'][] = ['confirmed'
 
 @Injectable()
 export class ReceiptVoucherService {
-  constructor(private readonly db: DatabasePort) {}
+  private readonly ledger: AccountingService;
+
+  constructor(private readonly db: DatabasePort) {
+    this.ledger = new AccountingService(db);
+  }
 
   async listReceiptVouchers(params: PageQueryParams): Promise<Page<ReceiptVoucher>> {
     const page = await this.db.listReceiptVouchers(params);
@@ -160,7 +165,9 @@ export class ReceiptVoucherService {
     voucher.status = 'confirmed';
     voucher.confirmedAt = now;
     await tx.saveReceiptVoucher(voucher);
-    if (voucher.orderId) await this.autoAllocate(tx, voucher);
+    const allocated = voucher.orderId ? await this.autoAllocate(tx, voucher) : 0;
+    // 总账：借银行 / 现金 / 预收（余额），贷应收（已核销）/ 预收（未核销），同事务生成
+    await this.ledger.postReceiptConfirmed(tx, voucher, allocated);
     return voucher;
   }
 
@@ -169,14 +176,15 @@ export class ReceiptVoucherService {
    * （订单未确认时无“应收”可言），待订单确认后再由 PATCH 核销；
    * 已履约 / 已取消的订单同样不自动核销，钱留在单据未核销余额里。
    */
-  private async autoAllocate(tx: DatabasePort, voucher: ReceiptVoucher): Promise<void> {
+  /** 返回本次自动核销额（分），供总账凭证贷应收 / 贷预收拆分；未核销返回 0 */
+  private async autoAllocate(tx: DatabasePort, voucher: ReceiptVoucher): Promise<number> {
     const order = await tx.findOrder(voucher.orderId as string);
-    if (!order) return;
-    if (!ALLOCATABLE_ORDER_STATUSES.includes(order.status)) return;
+    if (!order) return 0;
+    if (!ALLOCATABLE_ORDER_STATUSES.includes(order.status)) return 0;
     const net = netDue(order.total.amount, await this.refundedForOrder(tx, order.id));
     const allocated = allocatedSum(await this.allocationsForOrder(tx, order.id));
     const remaining = remainingDue(net, allocated);
-    if (remaining <= 0) return;
+    if (remaining <= 0) return 0;
     const amount = Math.min(voucher.amount.amount, remaining);
     await tx.saveAllocation({
       id: randomUUID(),
@@ -192,6 +200,7 @@ export class ReceiptVoucherService {
       order.status = 'paid';
       await tx.saveOrder(order);
     }
+    return amount;
   }
 
   /**
@@ -243,8 +252,9 @@ export class ReceiptVoucherService {
         409,
       );
     }
+    const allocationId = randomUUID();
     await tx.saveAllocation({
-      id: randomUUID(),
+      id: allocationId,
       tenantId: TENANT_ID,
       docType: 'receipt',
       docId: voucher.id,
@@ -252,6 +262,8 @@ export class ReceiptVoucherService {
       amount: allocation.amount,
       createdAt: new Date().toISOString(),
     });
+    // 总账：借预收 / 贷应收，幂等键带核销记录 id
+    await this.ledger.postReceiptAllocation(tx, voucher, allocationId, allocation.amount);
     if (orderAllocated + allocation.amount.amount >= net) {
       assertTransition(order.status, 'paid');
       order.status = 'paid';
@@ -318,8 +330,14 @@ export class ReceiptVoucherService {
         await tx.deleteAllocation(allocation.id);
       }
     }
+    const wasConfirmed = voucher.status === 'confirmed';
     voucher.status = 'voided';
     await tx.saveReceiptVoucher(voucher);
+    // 总账：已确认单作废红冲其全部自动凭证（confirm + 手动核销 allocate:*，作废已删全部核销，
+    // 只冲 confirm 会留核销凭证残额）；存量旧单无凭证时静默跳过，不拦作废。
+    if (wasConfirmed) {
+      await this.ledger.reverseAllBySource(tx, 'receipt_voucher', voucher.id);
+    }
     return voucher;
   }
 

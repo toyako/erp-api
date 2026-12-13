@@ -17,6 +17,7 @@ import { deductReservedForOrder } from '../domain/fulfill';
 import { releaseReservationsForOrder } from '../domain/reservations';
 import { resolveUnitPrice } from '../domain/pricing';
 import { assertTransition } from '../domain/order-state';
+import { AccountingService } from './accounting.service';
 import { ApprovalService, type ApprovalActor } from './approval.service';
 
 export const TENANT_ID = '00000000-0000-4000-8000-000000000001';
@@ -34,9 +35,11 @@ function nextReservationCreatedAt(): string {
 @Injectable()
 export class SalesService {
   private readonly approvals: ApprovalService;
+  private readonly ledger: AccountingService;
 
   constructor(private readonly db: DatabasePort) {
     this.approvals = new ApprovalService(db);
+    this.ledger = new AccountingService(db);
   }
 
   listOrders(params: PageQueryParams) {
@@ -167,6 +170,8 @@ export class SalesService {
       await deductReservedForOrder(tx, order);
       order.status = 'fulfilled';
       await tx.saveOrder(order);
+      // 总账：履约确认收入 / 成本，同事务生成已记账凭证（幂等键防发货联动重复生成）
+      await this.ledger.postSalesFulfillment(tx, order);
       return order;
     });
   }

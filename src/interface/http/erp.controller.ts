@@ -25,6 +25,8 @@ import {
   CreateStocktakeRequestSchema,
   CreateSupplierRequestSchema,
   CreateTransferRequestSchema,
+  CreateVoucherRequestSchema,
+  CreateVoucherReversalRequestSchema,
   CreateWarehouseRequestSchema,
   GoodsReceiptListQuerySchema,
   LoginRequestSchema,
@@ -62,6 +64,8 @@ import {
   UpdateStocktakeRequestSchema,
   UpdateSupplierRequestSchema,
   UpdateTransferRequestSchema,
+  UpdateVoucherRequestSchema,
+  VoucherListQuerySchema,
   type ApprovalListQuery,
   type AuditEventListQuery,
   type CreateApprovalRuleRequest,
@@ -85,6 +89,8 @@ import {
   type CreateStocktakeRequest,
   type CreateSupplierRequest,
   type CreateTransferRequest,
+  type CreateVoucherRequest,
+  type CreateVoucherReversalRequest,
   type CreateWarehouseRequest,
   type GoodsReceiptListQuery,
   type LoginRequest,
@@ -124,11 +130,14 @@ import {
   type UpdateStocktakeRequest,
   type UpdateSupplierRequest,
   type UpdateTransferRequest,
+  type UpdateVoucherRequest,
+  type VoucherListQuery,
 } from '@erp/contracts';
 import { IamService } from '../../application/iam.service';
 import { PermissionService } from '../../application/permission.service';
 import { QuotationService } from '../../application/quotation.service';
 import { ApprovalRuleService } from '../../application/approval-rule.service';
+import { AccountingService } from '../../application/accounting.service';
 import { ApprovalService, type ApprovalActor } from '../../application/approval.service';
 import { CategoryService } from '../../application/category.service';
 import { CreditService } from '../../application/credit.service';
@@ -184,6 +193,7 @@ export class ErpController {
     private readonly approvals: ApprovalService = new ApprovalService(db),
     private readonly credit: CreditService = new CreditService(db),
     private readonly inventory: InventoryService = new InventoryService(db),
+    private readonly accounting: AccountingService = new AccountingService(db),
   ) {}
 
   @Public()
@@ -1351,6 +1361,80 @@ export class ErpController {
         return this.stocktake.cancelStocktake(id);
     }
     throw new DomainError('INVALID_STATE', '未知的盘点单状态', 400);
+  }
+
+  /**
+   * 总账：科目目录 / 科目余额表 / 科目明细账（finance.accounts:view），
+   * 会计凭证列表 / 详情 / 手工建单 / 审核记账作废 / 红冲（finance.vouchers）。
+   * period 为 all 或 YYYY-MM，缺省 all；非法期间由 service 报 400。
+   */
+  @RequirePermission('finance.accounts:view')
+  @Get('finance/accounts')
+  async listAccounts() {
+    return this.accounting.listAccounts();
+  }
+
+  @RequirePermission('finance.accounts:view')
+  @Get('finance/account-balances')
+  async accountBalances(@Query('period') period?: string) {
+    return this.accounting.accountBalances(period ?? 'all');
+  }
+
+  @RequirePermission('finance.accounts:view')
+  @Get('finance/accounts/:code/ledger')
+  async accountLedger(
+    @Param('code') code: string,
+    @Query(new ZodValidationPipe(PageQueryParamsSchema)) query: PageQueryParams,
+    @Query('period') period?: string,
+  ) {
+    return this.accounting.accountLedger(code, period ?? 'all', query);
+  }
+
+  @RequirePermission('finance.vouchers:view')
+  @Get('finance/vouchers')
+  async listVouchers(
+    @Query(new ZodValidationPipe(VoucherListQuerySchema)) query: VoucherListQuery,
+  ) {
+    const { status, sourceType, ...params } = query;
+    return this.accounting.listVouchers(params, {
+      ...(status ? { status } : {}),
+      ...(sourceType ? { sourceType } : {}),
+    });
+  }
+
+  @RequirePermission('finance.vouchers:view')
+  @Get('finance/vouchers/:id')
+  async getVoucher(@Param('id') id: string) {
+    return this.accounting.findVoucher(id);
+  }
+
+  @RequirePermission('finance.vouchers:edit')
+  @Post('finance/vouchers')
+  createVoucher(
+    @Body(new ZodValidationPipe(CreateVoucherRequestSchema)) body: CreateVoucherRequest,
+    @Req() req?: { user?: { username?: string; roles?: string[] } },
+  ) {
+    return this.accounting.createVoucher(body, actorOf(req).username);
+  }
+
+  @RequirePermission('finance.vouchers:edit')
+  @Patch('finance/vouchers/:id')
+  updateVoucher(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateVoucherRequestSchema)) body: UpdateVoucherRequest,
+    @Req() req?: { user?: { username?: string; roles?: string[] } },
+  ) {
+    return this.accounting.updateVoucher(id, body, actorOf(req).username);
+  }
+
+  @RequirePermission('finance.vouchers:edit')
+  @Post('finance/vouchers/:id/reversals')
+  createVoucherReversal(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(CreateVoucherReversalRequestSchema)) body: CreateVoucherReversalRequest,
+    @Req() req?: { user?: { username?: string; roles?: string[] } },
+  ) {
+    return this.accounting.createVoucherReversal(id, body, actorOf(req).username);
   }
 
   /** 操作审计日志列表：entity 精确过滤、action 子串过滤；只读，不记审计 */

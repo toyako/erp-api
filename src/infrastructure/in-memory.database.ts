@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type {
+  AccountingVoucher,
   Allocation,
   ApprovalInstance,
   ApprovalRecord,
@@ -49,6 +50,7 @@ import {
   type ApprovalRecordListQuery,
   type Page,
   type StockReservationListQuery,
+  type VoucherListQuery,
 } from '../domain/ports';
 import { compareLotOrder } from '../domain/expiry';
 import { TENANT_ID } from '../application/sales.service';
@@ -87,6 +89,7 @@ interface State {
   approvalRecords: ApprovalRecord[];
   rolePermissions: RolePermission[];
   auditEvents: AuditEvent[];
+  vouchers: AccountingVoucher[];
 }
 
 const spuId = '00000000-0000-4000-8000-000000000100';
@@ -188,6 +191,8 @@ function seed(): State {
     approvalRecords: [],
     rolePermissions: [],
     auditEvents: [],
+    // 总账凭证不预置种子：演示凭证由业务事件真实生成，余额表与业务口径天然对上
+    vouchers: [],
   };
 }
 
@@ -225,6 +230,16 @@ function copyCustomer(customer: Customer): Customer {
     totalSpent: { ...customer.totalSpent },
     balance: { ...customer.balance },
     creditLimit: customer.creditLimit ? { ...customer.creditLimit } : null,
+  };
+}
+
+/** 会计凭证深拷贝（lines / totalDebit / totalCredit 都是嵌套结构，浅拷贝会串改内部状态） */
+function copyVoucher(voucher: AccountingVoucher): AccountingVoucher {
+  return {
+    ...voucher,
+    lines: voucher.lines.map((l) => ({ ...l, debit: { ...l.debit }, credit: { ...l.credit } })),
+    totalDebit: { ...voucher.totalDebit },
+    totalCredit: { ...voucher.totalCredit },
   };
 }
 
@@ -858,6 +873,35 @@ export class InMemoryDatabase extends DatabasePort {
     const copy = { ...event, payload: event.payload ? { ...event.payload } : null };
     if (i >= 0) this.state.auditEvents[i] = copy;
     else this.state.auditEvents.push(copy);
+  }
+
+  /** 会计凭证列表：status / sourceType / sourceId / sourceEvent 精确过滤，search 子串匹配凭证号 / 摘要 / 来源单号；createdAt 倒序、id 次序 */
+  async listVouchers(params: PageQueryParams, query?: VoucherListQuery) {
+    const kw = params.search?.trim().toLowerCase() ?? '';
+    const filtered = this.state.vouchers.filter((v) => {
+      if (query?.status && v.status !== query.status) return false;
+      if (query?.sourceType && v.sourceType !== query.sourceType) return false;
+      if (query?.sourceId && v.sourceId !== query.sourceId) return false;
+      if (query?.sourceEvent && v.sourceEvent !== query.sourceEvent) return false;
+      if (kw && ![v.voucherNo, v.summary, v.sourceNo ?? ''].some((x) => x.toLowerCase().includes(kw))) return false;
+      return true;
+    });
+    const sorted = [...filtered].sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
+    );
+    return pageOf(sorted.map(copyVoucher), params);
+  }
+
+  async findVoucher(id: string) {
+    const found = this.state.vouchers.find((v) => v.id === id);
+    return found ? copyVoucher(found) : null;
+  }
+
+  async saveVoucher(voucher: AccountingVoucher) {
+    const i = this.state.vouchers.findIndex((v) => v.id === voucher.id);
+    const copy = copyVoucher(voucher);
+    if (i >= 0) this.state.vouchers[i] = copy;
+    else this.state.vouchers.push(copy);
   }
 
   /** 失败时回滚到事务前快照，保证「占库存 + 建订单」原子性 */

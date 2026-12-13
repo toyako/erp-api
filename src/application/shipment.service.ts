@@ -11,11 +11,16 @@ import { nextDocNo } from '../domain/doc-no';
 import { deductReservedForOrder } from '../domain/fulfill';
 import { listAllReservations } from '../domain/reservations';
 import { assertShipmentTransition } from '../domain/shipment-state';
+import { AccountingService } from './accounting.service';
 import { TENANT_ID } from './sales.service';
 
 @Injectable()
 export class ShipmentService {
-  constructor(private readonly db: DatabasePort) {}
+  private readonly ledger: AccountingService;
+
+  constructor(private readonly db: DatabasePort) {
+    this.ledger = new AccountingService(db);
+  }
 
   listShipments(params: PageQueryParams): Promise<Page<Shipment>> {
     return this.db.listShipments(params);
@@ -121,6 +126,8 @@ export class ShipmentService {
         await deductReservedForOrder(tx, order);
         order.status = 'fulfilled';
         await tx.saveOrder(order);
+        // 总账：联动履约与独立履约口同一幂等键，只生成一张销售凭证
+        await this.ledger.postSalesFulfillment(tx, order);
       } else if (order.status !== 'fulfilled') {
         throw new DomainError('INVALID_STATE', `订单 ${order.orderNo} 当前 ${order.status}，不能发货`, 409);
       }

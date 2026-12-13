@@ -1,4 +1,5 @@
 import type {
+  AccountingVoucher,
   Allocation,
   ApprovalInstance,
   ApprovalRecord,
@@ -69,6 +70,18 @@ export type StockReservationListQuery = {
   orderId?: string;
   lotId?: string;
   status?: StockReservation['status'];
+};
+
+/**
+ * 会计凭证列表过滤：status / sourceType 供列表页，sourceId / sourceEvent 供
+ * 自动凭证幂等键 (sourceType, sourceId, sourceEvent) 精确查找与按来源红冲；
+ * search 子串匹配 voucherNo / summary / sourceNo（走 PageQueryParams.search）。
+ */
+export type VoucherListQuery = {
+  status?: AccountingVoucher['status'];
+  sourceType?: AccountingVoucher['sourceType'];
+  sourceId?: string;
+  sourceEvent?: string;
 };
 
 export type DomainErrorCode =
@@ -237,5 +250,9 @@ export abstract class DatabasePort {
   abstract findAuditEvent(id: string): Promise<AuditEvent | null>;
   abstract saveAuditEvent(event: AuditEvent): Promise<void>;
   /** 订单确认与库存占用必须在同一事务边界；回调收到事务内的仓储句柄 */
+  /** 会计凭证：列表 createdAt 倒序、id 次序（确定排序）；分录行随凭证一并读写 */
+  abstract listVouchers(params: PageQueryParams, query?: VoucherListQuery): Promise<Page<AccountingVoucher>>;
+  abstract findVoucher(id: string): Promise<AccountingVoucher | null>;
+  abstract saveVoucher(voucher: AccountingVoucher): Promise<void>;
   abstract runInTransaction<T>(fn: (tx: DatabasePort) => Promise<T>): Promise<T>;
 }

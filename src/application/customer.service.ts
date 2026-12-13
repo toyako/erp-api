@@ -16,6 +16,7 @@ import type {
 } from '@erp/contracts';
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { resolveLevel } from '../domain/level-rules';
+import { AccountingService } from './accounting.service';
 import { TENANT_ID } from './sales.service';
 
 /** totalSpent 口径：该客户全部非 cancelled 订单的 amount 之和（货币 CNY） */
@@ -30,7 +31,11 @@ function spentByCustomer(orders: SalesOrder[]): Map<string, number> {
 
 @Injectable()
 export class CustomerService {
-  constructor(private readonly db: DatabasePort) {}
+  private readonly ledger: AccountingService;
+
+  constructor(private readonly db: DatabasePort) {
+    this.ledger = new AccountingService(db);
+  }
 
   /** 分页循环拉全量订单再内存聚合，与 DashboardService 同款做法 */
   private async collectAllOrders(): Promise<SalesOrder[]> {
@@ -138,6 +143,8 @@ export class CustomerService {
         createdAt: new Date().toISOString(),
       };
       await tx.saveBalanceTransaction(record);
+      // 总账：借银行存款 / 贷预收账款，同事务生成（幂等键带余额流水 id）
+      await this.ledger.postCustomerTopup(tx, merged, record.id, input.amount);
       const spent = spentByCustomer(await this.collectAllOrders());
       return this.withSpent(merged, spent);
     });

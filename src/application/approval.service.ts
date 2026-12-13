@@ -16,6 +16,7 @@ import type {
 } from '@erp/contracts';
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 import { allocatedSum, remainingDue } from '../domain/finance';
+import { AccountingService } from './accounting.service';
 import { PermissionService } from './permission.service';
 import { TENANT_ID } from './sales.service';
 
@@ -58,12 +59,14 @@ const ALLOCATABLE_PURCHASE_STATUSES: readonly PurchaseOrder['status'][] = [
 @Injectable()
 export class ApprovalService {
   private readonly permissions: PermissionService;
+  private readonly ledger: AccountingService;
 
   constructor(
     private readonly db: DatabasePort,
     @Optional() permissions?: PermissionService,
   ) {
     this.permissions = permissions ?? new PermissionService(db);
+    this.ledger = new AccountingService(db);
   }
 
   /** 命中判定：启用的同类型规则且金额 ≥ 门槛才命中（每种单据至多一条规则） */
@@ -341,7 +344,11 @@ export class ApprovalService {
         voucher.status = 'confirmed';
         voucher.confirmedAt = new Date().toISOString();
         await tx.savePaymentVoucher(voucher);
-        if (voucher.purchaseOrderId) await this.autoAllocatePayment(tx, voucher);
+        const allocated = voucher.purchaseOrderId
+          ? await this.autoAllocatePayment(tx, voucher)
+          : 0;
+        // 总账：审批通过确认与直达确认同口径生成付款凭证（借应付 / 预付，贷银行 / 现金）
+        await this.ledger.postPaymentConfirmed(tx, voucher, allocated);
         return;
       }
     }
@@ -366,16 +373,17 @@ export class ApprovalService {
    * 挂单且采购单 submitted / approved / partially_received / received 时，
    * 核销 min（付款金额， 剩余应付）。
    */
+  /** 返回本次自动核销额（分），供总账凭证借应付 / 借预付拆分；未核销返回 0 */
   private async autoAllocatePayment(
     tx: DatabasePort,
     voucher: PaymentVoucher,
-  ): Promise<void> {
+  ): Promise<number> {
     const order = await tx.findPurchaseOrder(voucher.purchaseOrderId as string);
-    if (!order) return;
-    if (!ALLOCATABLE_PURCHASE_STATUSES.includes(order.status)) return;
+    if (!order) return 0;
+    if (!ALLOCATABLE_PURCHASE_STATUSES.includes(order.status)) return 0;
     const allocated = allocatedSum(await this.allocationsForOrder(tx, order.id));
     const remaining = remainingDue(order.total.amount, allocated);
-    if (remaining <= 0) return;
+    if (remaining <= 0) return 0;
     const amount = Math.min(voucher.amount.amount, remaining);
     await tx.saveAllocation({
       id: randomUUID(),
@@ -386,6 +394,7 @@ export class ApprovalService {
       amount: { amount, currency: voucher.amount.currency },
       createdAt: new Date().toISOString(),
     });
+    return amount;
   }
 
   /** 分页循环拉全量（mine 过滤与核销汇总用，与既有 collectAll 同口径） */

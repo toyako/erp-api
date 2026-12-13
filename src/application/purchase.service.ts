@@ -17,14 +17,17 @@ import { assertPurchaseTransition } from '../domain/purchase-state';
 import { resolveUnitPrice } from '../domain/pricing';
 import { resolveDefaultLocationCode } from '../domain/warehouse-location';
 import { TENANT_ID } from './sales.service';
+import { AccountingService } from './accounting.service';
 import { ApprovalService, type ApprovalActor } from './approval.service';
 
 @Injectable()
 export class PurchaseService {
   private readonly approvals: ApprovalService;
+  private readonly ledger: AccountingService;
 
   constructor(private readonly db: DatabasePort) {
     this.approvals = new ApprovalService(db);
+    this.ledger = new AccountingService(db);
   }
 
   listPurchaseOrders(params: PageQueryParams) {
@@ -260,6 +263,8 @@ export class PurchaseService {
         createdAt: now,
       };
       await tx.saveReceipt(receipt);
+      // 总账：借库存商品 / 贷应付账款，同事务生成（分批入库每次一张）
+      await this.ledger.postPurchaseReceipt(tx, receipt, order);
       return { order, receipt };
     });
   }

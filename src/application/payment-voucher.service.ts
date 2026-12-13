@@ -13,6 +13,7 @@ import { nextDocNo } from '../domain/doc-no';
 import { allocatedSum, remainingDue } from '../domain/finance';
 import { assertPaymentVoucherTransition } from '../domain/payment-voucher-state';
 import { TENANT_ID } from './sales.service';
+import { AccountingService } from './accounting.service';
 import { ApprovalService, type ApprovalActor } from './approval.service';
 
 /**
@@ -30,9 +31,11 @@ const ALLOCATABLE_PURCHASE_STATUSES: readonly PurchaseOrder['status'][] = [
 @Injectable()
 export class PaymentVoucherService {
   private readonly approvals: ApprovalService;
+  private readonly ledger: AccountingService;
 
   constructor(private readonly db: DatabasePort) {
     this.approvals = new ApprovalService(db);
+    this.ledger = new AccountingService(db);
   }
 
   async listPaymentVouchers(params: PageQueryParams): Promise<Page<PaymentVoucher>> {
@@ -159,18 +162,21 @@ export class PaymentVoucherService {
     voucher.status = 'confirmed';
     voucher.confirmedAt = new Date().toISOString();
     await tx.savePaymentVoucher(voucher);
-    if (voucher.purchaseOrderId) await this.autoAllocate(tx, voucher);
+    const allocated = voucher.purchaseOrderId ? await this.autoAllocate(tx, voucher) : 0;
+    // 总账：借应付（已核销）/ 预付（未核销），贷银行 / 现金，同事务生成
+    await this.ledger.postPaymentConfirmed(tx, voucher, allocated);
     return voucher;
   }
 
   /** 确认时自动核销：只针对已提交及之后的采购单；草稿采购单不自动核销，待提交后再 PATCH 核销 */
-  private async autoAllocate(tx: DatabasePort, voucher: PaymentVoucher): Promise<void> {
+  /** 返回本次自动核销额（分），供总账凭证借应付 / 借预付拆分；未核销返回 0 */
+  private async autoAllocate(tx: DatabasePort, voucher: PaymentVoucher): Promise<number> {
     const order = await tx.findPurchaseOrder(voucher.purchaseOrderId as string);
-    if (!order) return;
-    if (!ALLOCATABLE_PURCHASE_STATUSES.includes(order.status)) return;
+    if (!order) return 0;
+    if (!ALLOCATABLE_PURCHASE_STATUSES.includes(order.status)) return 0;
     const allocated = allocatedSum(await this.allocationsForOrder(tx, order.id));
     const remaining = remainingDue(order.total.amount, allocated);
-    if (remaining <= 0) return;
+    if (remaining <= 0) return 0;
     const amount = Math.min(voucher.amount.amount, remaining);
     await tx.saveAllocation({
       id: randomUUID(),
@@ -181,6 +187,7 @@ export class PaymentVoucherService {
       amount: { amount, currency: voucher.amount.currency },
       createdAt: new Date().toISOString(),
     });
+    return amount;
   }
 
   /**
@@ -230,8 +237,9 @@ export class PaymentVoucherService {
         409,
       );
     }
+    const allocationId = randomUUID();
     await tx.saveAllocation({
-      id: randomUUID(),
+      id: allocationId,
       tenantId: TENANT_ID,
       docType: 'payment',
       docId: voucher.id,
@@ -239,6 +247,8 @@ export class PaymentVoucherService {
       amount: allocation.amount,
       createdAt: new Date().toISOString(),
     });
+    // 总账：借应付 / 贷预付，幂等键带核销记录 id
+    await this.ledger.postPaymentAllocation(tx, voucher, allocationId, allocation.amount);
     return voucher;
   }
 
@@ -254,8 +264,14 @@ export class PaymentVoucherService {
         await tx.deleteAllocation(allocation.id);
       }
     }
+    const wasConfirmed = voucher.status === 'confirmed';
     voucher.status = 'voided';
     await tx.savePaymentVoucher(voucher);
+    // 总账：已确认单作废红冲其全部自动凭证（confirm + 手动核销 allocate:*，与收款单同口径）；
+    // 存量旧单无凭证时静默跳过，不拦作废。
+    if (wasConfirmed) {
+      await this.ledger.reverseAllBySource(tx, 'payment_voucher', voucher.id);
+    }
     return voucher;
   }
 

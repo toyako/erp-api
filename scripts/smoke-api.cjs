@@ -240,6 +240,11 @@ async function main() {
   const receivableAging = await call('/finance/receivable-aging?page=1&pageSize=20');
   const creditSummary = cid ? await call(`/customers/${cid}/credit-summary`) : { status: 0, body: {} };
 
+  // 总账（只读断言）：前面收款确认 / 履约 / 入库已自动生成凭证，科目目录含应收、首张凭证借贷平衡、余额表试算平衡
+  const ledgerAccounts = await call('/finance/accounts');
+  const ledgerVouchers = await call('/finance/vouchers?page=1&pageSize=20');
+  const ledgerBalances = await call('/finance/account-balances');
+
   // 审计日志：写请求已记（建客户等），entity 过滤有效；GET 本身不记（两次查总数不变）
   const auditAll = await call('/audit/events?page=1&pageSize=5');
   const auditCustomers = await call('/audit/events?entity=customers&page=1&pageSize=5');
@@ -410,6 +415,9 @@ async function main() {
     purchaseReport12m: purchaseReport12m.status === 200 && purchaseReport12m.body.range === '12m' && (purchaseReport12m.body.buckets || []).length === 12 && (purchaseReport12m.body.buckets || []).every((b) => /^\d{4}-\d{2}$/.test(b.label)),
     reportCustomerRanking: Array.isArray(report.body.customerRanking) && report.body.customerRanking.every((r) => r.customerId && typeof r.name === 'string' && typeof r.orderCount === 'number' && typeof r.qty === 'number' && typeof r.amount === 'number' && (r.change === null || typeof r.change === 'number')),
     reportExpiryOverview: report.body.expiryOverview && ['expiringLots', 'expiringQty', 'expiredLots', 'expiredQty', 'noExpiryLots'].every((k) => typeof report.body.expiryOverview[k] === 'number'),
+    ledgerAccounts: ledgerAccounts.status === 200 && Array.isArray(ledgerAccounts.body) && ledgerAccounts.body.some((a) => a.code === '1122'),
+    ledgerVouchers: ledgerVouchers.status === 200 && ledgerVouchers.body.total >= 1 && ledgerVouchers.body.items[0].totalDebit.amount === ledgerVouchers.body.items[0].totalCredit.amount && ledgerVouchers.body.items[0].totalDebit.amount > 0,
+    ledgerBalances: ledgerBalances.status === 200 && ledgerBalances.body.balanced === true,
   };
 
   console.log(JSON.stringify({ checks, sample: { orderTotal: created.body.total, reservedQty: lotAfter.reservedQty } }, null, 2));
