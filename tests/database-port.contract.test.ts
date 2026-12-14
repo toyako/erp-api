@@ -68,7 +68,7 @@ function databasePortContract(name: string, makeDb: () => DatabasePort) {
       expect(page2.items[0].id).not.toBe(page.items[0].id);
     });
 
-    it('仓库/SKU/批次往返，批次效期可设可清', async () => {
+    it('仓库/SKU/批次往返，批次效期与货位可设可清', async () => {
       const db = makeDb();
       const warehouse: Warehouse = {
         id: randomUUID(), tenantId: TENANT_ID,
@@ -87,16 +87,22 @@ function databasePortContract(name: string, makeDb: () => DatabasePort) {
       const lot: InventoryLot = {
         id: randomUUID(), tenantId: TENANT_ID, skuId: sku.id,
         batchCode: `CT-LOT-${suffix}`, location: warehouse.code,
-        availableQty: 10, reservedQty: 0, totalQty: 10, expiryDate: null,
+        availableQty: 10, reservedQty: 0, totalQty: 10, expiryDate: null, shelfPosition: null,
       };
       await db.saveLot(lot);
       expect(await db.findLot(lot.id)).toMatchObject({ batchCode: lot.batchCode, expiryDate: null });
 
-      const dated = await db.updateLotExpiry(lot.id, '2027-01-31');
+      const dated = await db.updateLot(lot.id, { expiryDate: '2027-01-31' });
       expect(dated?.expiryDate).toBe('2027-01-31');
-      const cleared = await db.updateLotExpiry(lot.id, null);
+      const cleared = await db.updateLot(lot.id, { expiryDate: null });
       expect(cleared?.expiryDate).toBeNull();
-      expect(await db.updateLotExpiry(randomUUID(), '2027-01-31')).toBeNull();
+      // 货位可设可清，且只改货位不动效期
+      const shelved = await db.updateLot(lot.id, { shelfPosition: { aisle: 2, bay: 5, level: 3 } });
+      expect(shelved?.shelfPosition).toEqual({ aisle: 2, bay: 5, level: 3 });
+      expect(shelved?.expiryDate).toBeNull();
+      const unshelved = await db.updateLot(lot.id, { shelfPosition: null });
+      expect(unshelved?.shelfPosition).toBeNull();
+      expect(await db.updateLot(randomUUID(), { expiryDate: '2027-01-31' })).toBeNull();
     });
 
     it('占用记录按订单/批次过滤', async () => {

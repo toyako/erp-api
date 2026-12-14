@@ -3,8 +3,8 @@ import type { InventoryLot, PageQueryParams, StockReservation, UpdateLotRequest 
 import { DatabasePort, DomainError, type Page } from '../domain/ports';
 
 /**
- * 批次库存服务：批次列表 / 占用明细 / 到期日补录修正。
- * 入库落效期在 PurchaseService，FEFO 分配在 domain/expiry.ts。
+ * 批次库存服务：批次列表 / 占用明细 / 到期日与货位补录修正。
+ * 入库落效期与货位在 PurchaseService，FEFO 分配在 domain/expiry.ts。
  */
 @Injectable()
 export class InventoryService {
@@ -21,9 +21,12 @@ export class InventoryService {
     return this.db.listReservations(params, { lotId: id });
   }
 
-  /** 补录/修正到期日：传日期串设为该日，传 null 清除为无期限；批次不存在 404 */
+  /**
+   * 补录/修正到期日与货位：带的字段才改，传 null 清除对应字段；批次不存在 404。
+   * 货位非法值（非正整数等）在契约层拦截，不进到这里。
+   */
   async updateLot(id: string, input: UpdateLotRequest): Promise<InventoryLot> {
-    const lot = await this.db.updateLotExpiry(id, input.expiryDate);
+    const lot = await this.db.updateLot(id, input);
     if (!lot) throw new DomainError('NOT_FOUND', `批次 ${id} 不存在`, 404);
     return lot;
   }

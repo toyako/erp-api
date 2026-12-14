@@ -39,6 +39,7 @@ import type {
   Stocktake,
   Supplier,
   Transfer,
+  UpdateLotRequest,
   Warehouse,
 } from '@erp/contracts';
 import { ERROR_CODE_HTTP_STATUS, type ErrorCode } from '@erp/contracts';
@@ -152,8 +153,12 @@ export abstract class DatabasePort {
   /** 批次列表：固定序 (batchCode, location, id) 分页；与 FEFO 分配序分离，列表不按效期排 */
   abstract listLots(params: PageQueryParams): Promise<Page<InventoryLot>>;
   abstract findLot(id: string): Promise<InventoryLot | null>;
-  /** 补录/修正批次到期日（PATCH /inventory/lots/:id）：null = 清除为无期限；批次不存在返回 null */
-  abstract updateLotExpiry(id: string, expiryDate: string | null): Promise<InventoryLot | null>;
+  /**
+   * 补录/修正批次到期日与货位（PATCH /inventory/lots/:id）：
+   * patch 里带的字段才改（expiryDate null = 清除为无期限，shelfPosition null = 清除货位）；
+   * 批次不存在返回 null。
+   */
+  abstract updateLot(id: string, patch: UpdateLotRequest): Promise<InventoryLot | null>;
   /**
    * 同一 SKU 有多个批次时按批次号、库位、id 固定排序取第一批。
    * 存量旧单（无占用明细）的取消释放 / 履约扣减、以及采购/RMA/换货入库仍走这里。

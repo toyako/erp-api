@@ -179,6 +179,8 @@ export class ExchangeService {
           reservedQty: 0,
           totalQty: exchange.returnQty,
           expiryDate: null,
+          // 换货回补新批次未编货位，3D 展示时前端派生占位
+          shelfPosition: null,
         });
       }
       exchange.status = 'received';

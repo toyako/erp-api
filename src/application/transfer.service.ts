@@ -143,6 +143,8 @@ export class TransferService {
           reservedQty: 0,
           totalQty: transfer.quantity,
           expiryDate: source.expiryDate ?? null,
+          // 调拨到新仓货位不继承源仓位置，未编货位待重新编排
+          shelfPosition: null,
         });
       }
       transfer.status = 'completed';

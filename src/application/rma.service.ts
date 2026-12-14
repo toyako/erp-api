@@ -164,6 +164,8 @@ export class RmaService {
           reservedQty: 0,
           totalQty: rma.quantity,
           expiryDate: null,
+          // 退货回补新批次未编货位，3D 展示时前端派生占位
+          shelfPosition: null,
         });
       }
       rma.status = 'received';

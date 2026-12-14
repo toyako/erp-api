@@ -70,7 +70,7 @@ export class InventoryController {
     return this.inventory.listLots(query);
   }
 
-  /** 批次到期日补录/修正：body.expiryDate 传日期串设为该日、传 null 清除为无期限；批次不存在 404 */
+  /** 批次到期日/货位补录修正：带的字段才改，传 null 清除；批次不存在 404 */
   @RequirePermission('stock.lots:edit')
   @Patch('inventory/lots/:id')
   async updateLot(

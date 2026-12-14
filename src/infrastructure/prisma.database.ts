@@ -46,6 +46,7 @@ import type {
   Stocktake,
   Supplier,
   Transfer,
+  UpdateLotRequest,
   Warehouse,
 } from '@erp/contracts';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -449,6 +450,9 @@ function toLot(row: {
   reservedQty: number;
   totalQty: number;
   expiryDate: Date | null;
+  aisle: number | null;
+  bay: number | null;
+  level: number | null;
 }): InventoryLot {
   return {
     id: row.id,
@@ -460,6 +464,11 @@ function toLot(row: {
     reservedQty: row.reservedQty,
     totalQty: row.totalQty,
     expiryDate: expiryDateFromDb(row.expiryDate),
+    // 三列同有值才组货位；任一为空按未编货位（存量批次三列皆 null）
+    shelfPosition:
+      row.aisle != null && row.bay != null && row.level != null
+        ? { aisle: row.aisle, bay: row.bay, level: row.level }
+        : null,
   };
 }
 
@@ -1230,13 +1239,24 @@ export class PrismaDatabase extends DatabasePort {
     return row ? toLot(row) : null;
   }
 
-  async updateLotExpiry(id: string, expiryDate: string | null) {
+  async updateLot(id: string, patch: UpdateLotRequest) {
     const existing = await this.client.inventoryLot.findUnique({ where: { id } });
     if (!existing) return null;
     try {
       const row = await this.client.inventoryLot.update({
         where: { id },
-        data: { expiryDate: expiryDateToDb(expiryDate) },
+        data: {
+          ...(patch.expiryDate !== undefined
+            ? { expiryDate: expiryDateToDb(patch.expiryDate) }
+            : {}),
+          ...(patch.shelfPosition !== undefined
+            ? {
+                aisle: patch.shelfPosition?.aisle ?? null,
+                bay: patch.shelfPosition?.bay ?? null,
+                level: patch.shelfPosition?.level ?? null,
+              }
+            : {}),
+        },
       });
       return toLot(row);
     } catch (e) {
@@ -1337,12 +1357,18 @@ export class PrismaDatabase extends DatabasePort {
         reservedQty: lot.reservedQty,
         totalQty: lot.totalQty,
         expiryDate: expiryDateToDb(lot.expiryDate),
+        aisle: lot.shelfPosition?.aisle ?? null,
+        bay: lot.shelfPosition?.bay ?? null,
+        level: lot.shelfPosition?.level ?? null,
       },
       update: {
         availableQty: lot.availableQty,
         reservedQty: lot.reservedQty,
         totalQty: lot.totalQty,
         expiryDate: expiryDateToDb(lot.expiryDate),
+        aisle: lot.shelfPosition?.aisle ?? null,
+        bay: lot.shelfPosition?.bay ?? null,
+        level: lot.shelfPosition?.level ?? null,
       },
     });
   }

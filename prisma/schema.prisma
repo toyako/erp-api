@@ -121,6 +121,10 @@ model InventoryLot {
   reservedQty  Int       @map("reserved_qty")
   totalQty     Int       @map("total_qty")
   expiryDate   DateTime? @map("expiry_date") @db.Date
+  /// 货位（排/列/层，仓库 3D 定位）：三列同为空 = 未编货位（存量批次回填 null）
+  aisle        Int?      @map("aisle")
+  bay          Int?      @map("bay")
+  level        Int?      @map("level")
   @@index([skuId])
   @@map("inventory_lots")
 }

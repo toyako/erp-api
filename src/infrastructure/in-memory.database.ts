@@ -40,6 +40,7 @@ import type {
   Stocktake,
   Supplier,
   Transfer,
+  UpdateLotRequest,
   Warehouse,
 } from '@erp/contracts';
 import { DEFAULT_LOCATION } from '@erp/contracts';
@@ -116,8 +117,8 @@ function seed(): State {
   // 种子批次 expiryDate 一律 null（无期限）：写死临期日期会随时间变过期，
   // 临期/过期演示靠管理端 PATCH /inventory/lots/:id 补录到期日。
   const lots: InventoryLot[] = [
-    { id: '00000000-0000-4000-8000-000000000201', tenantId: TENANT_ID, skuId: skuA, batchCode: 'BATCH-001', location: DEFAULT_LOCATION, availableQty: 100, reservedQty: 0, totalQty: 100, expiryDate: null },
-    { id: '00000000-0000-4000-8000-000000000202', tenantId: TENANT_ID, skuId: skuB, batchCode: 'BATCH-002', location: '华东仓', availableQty: 50, reservedQty: 0, totalQty: 50, expiryDate: null },
+    { id: '00000000-0000-4000-8000-000000000201', tenantId: TENANT_ID, skuId: skuA, batchCode: 'BATCH-001', location: DEFAULT_LOCATION, availableQty: 100, reservedQty: 0, totalQty: 100, expiryDate: null, shelfPosition: null },
+    { id: '00000000-0000-4000-8000-000000000202', tenantId: TENANT_ID, skuId: skuB, batchCode: 'BATCH-002', location: '华东仓', availableQty: 50, reservedQty: 0, totalQty: 50, expiryDate: null, shelfPosition: null },
   ];
   /**
    * 演示退货单：与 Prisma seed / admin 演示兜底同口径（RMA-DEMO-001、SKU-001 ×1、¥199、待审核）。
@@ -413,11 +414,14 @@ export class InMemoryDatabase extends DatabasePort {
     const found = this.state.lots.find((l) => l.id === id);
     return found ? { ...found } : null;
   }
-  async updateLotExpiry(id: string, expiryDate: string | null) {
+  async updateLot(id: string, patch: UpdateLotRequest) {
     const found = this.state.lots.find((l) => l.id === id);
     if (!found) return null;
-    found.expiryDate = expiryDate;
-    return { ...found };
+    if (patch.expiryDate !== undefined) found.expiryDate = patch.expiryDate;
+    if (patch.shelfPosition !== undefined) {
+      found.shelfPosition = patch.shelfPosition ? { ...patch.shelfPosition } : null;
+    }
+    return { ...found, shelfPosition: found.shelfPosition ? { ...found.shelfPosition } : null };
   }
   async findLotBySku(skuId: string) {
     // 与 Prisma 适配器同一口径：按批次号、库位、id 固定排序取第一批
@@ -464,8 +468,12 @@ export class InMemoryDatabase extends DatabasePort {
 
   async saveLot(lot: InventoryLot) {
     const i = this.state.lots.findIndex((l) => l.id === lot.id);
-    // expiryDate 缺省归一化为 null（无期限），存量调用方不带该字段时行为不变
-    const copy = { ...lot, expiryDate: lot.expiryDate ?? null };
+    // expiryDate / shelfPosition 缺省归一化为 null（无期限 / 未编货位），存量调用方不带时行为不变
+    const copy = {
+      ...lot,
+      expiryDate: lot.expiryDate ?? null,
+      shelfPosition: lot.shelfPosition ? { ...lot.shelfPosition } : null,
+    };
     if (i >= 0) this.state.lots[i] = copy;
     else this.state.lots.push(copy);
   }
