@@ -19,6 +19,7 @@
 - **占用明细**：库存占用逐条记录（订单/行/SKU/批次/仓库/数量），建单可跨批跨仓分配，取消按记录逐条释放回原批原仓，履约按记录扣减。
 - **客户信用与账龄**：客户可设信用额度（超额建单拦截并给出引导提示），应收账龄按 0–30 / 31–60 / 61–90 / 91 天以上分桶，可下钻未结清订单。
 - **效期管理**：批次可填到期日，临期 30 天标记提醒；占用分配按 FEFO（先到期先出），过期批次不可占用；经营报表含客户销售排行、近 12 个月趋势、效期库存概览。
+- **货位与仓库 3D 数据层**：批次可编货位（排/列/层，`ShelfPosition`，契约真源在 erp-contracts），采购入库行可指定货位、合并既有批次时为空才补不覆盖，`PATCH /inventory/lots/:id` 可改/清货位。管理端在此之上做 three.js 仓库 3D：搜索定位飞到货位、扫码上架（批次码+货架码配对落位）、拣货路径（占用明细蛇形排序画路线）、库存热力、效期预警分级、占用可视化、入库智能推荐空位。
 - **总账凭证**：12 个科目目录；销售履约、收款确认、采购入库、付款确认、退货退款等业务在同一事务内自动生成已记账凭证（幂等键防重复），作废自动红冲；手工凭证走草稿 → 审核 → 记账，借贷不平衡拦截；科目余额表与明细账下钻。
 - **权限矩阵**：60 个权限点（30 个 feature × 看/改），目录以 erp-contracts 为唯一真源；后端守卫校验，管理端按权限藏菜单、禁按钮，设置页可视化编辑矩阵。
 - **其他**：JWT + bcrypt 真实登录、审计日志、Excel 导入、经营概览与报表下钻。
@@ -34,7 +35,7 @@
 | `src/infrastructure/` | 适配器实现：`PrismaDatabase` / `InMemoryDatabase` | domain 的端口接口 |
 | `src/interface/http/` | 按域拆分的 9 个 Controller、Zod 校验管道、鉴权与权限守卫、审计拦截器、异常过滤器 | application |
 
-- **DatabasePort 双适配器**：同一端口接口，生产走 Prisma + PostgreSQL，demo/测试走内存实现——302 个 vitest 测试跑在内存适配器上（另有 DatabasePort 契约测试在配置 DATABASE_URL 时对 Prisma 适配器跑同一组断言），无需数据库；本地零配置启动也是 demo 模式。
+- **DatabasePort 双适配器**：同一端口接口，生产走 Prisma + PostgreSQL，demo/测试走内存实现——355 个 vitest 测试跑在内存适配器上（另有 1 条 DatabasePort 契约测试在配置 DATABASE_URL 时对 Prisma 适配器跑同一组断言，本地无库时 skip），无需数据库；本地零配置启动也是 demo 模式。9 个域 Controller 共 126 条路由。
 - **RESTful 约定**：状态流转一律 `PATCH /resources/:id` 带目标 status，零动作端点；创建 `POST` 集合，子资源嵌套集合，只读聚合 `GET`。非法状态迁移由领域层状态机拒绝。
 - **金额与事务**：金额整数分、服务端定价（请求体不含金额）；库存占用、核销、凭证生成与单据状态变更在同一事务边界内，失败整体回滚。
 - **契约同源**：入参校验与类型全部来自 [erp-contracts](https://github.com/toyako/erp-contracts) 的 Zod schema，前后端共用一份定义。
@@ -70,7 +71,7 @@ npm run start        # 默认 http://127.0.0.1:3000/api
 接真实 PostgreSQL：设置环境变量 `ERP_DB_ADAPTER=prisma` 与 `DATABASE_URL`（连接串），先 `pnpm exec prisma migrate deploy` 建表，`pnpm exec prisma db seed` 灌种子数据。
 
 ```bash
-pnpm test                    # vitest，296 个测试
+pnpm test                    # vitest，355 passed + 1 skipped（Prisma 契约测试需 DATABASE_URL）
 node scripts/smoke-api.cjs   # 接口冒烟（需服务已启动）
 ```
 
