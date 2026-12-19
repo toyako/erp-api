@@ -268,7 +268,10 @@ export class InMemoryDatabase extends DatabasePort {
     else this.state.principals.push({ ...principal });
     this.state.credentials[principal.username] = passwordHash;
   }
-  async listPrincipals(params: PageQueryParams) { return pageOf(this.state.principals.map((p) => ({ ...p })), params); }
+  async listPrincipals(params: PageQueryParams) {
+    const sorted = [...this.state.principals].sort((a, b) => a.username.localeCompare(b.username));
+    return pageOf(sorted.map((p) => ({ ...p })), params);
+  }
   async listSpus(params: PageQueryParams) {
     const sorted = [...this.state.spus].sort((a, b) => a.name.localeCompare(b.name));
     return pageOf(sorted.map((s) => ({ ...s })), params);
@@ -283,7 +286,10 @@ export class InMemoryDatabase extends DatabasePort {
     if (i >= 0) this.state.spus[i] = copy;
     else this.state.spus.push(copy);
   }
-  async listSkus(params: PageQueryParams) { return pageOf(this.state.skus.map((s) => ({ ...s })), params); }
+  async listSkus(params: PageQueryParams) {
+    const sorted = [...this.state.skus].sort((a, b) => a.code.localeCompare(b.code));
+    return pageOf(sorted.map((s) => ({ ...s })), params);
+  }
   async findSku(id: string) {
     const found = this.state.skus.find((s) => s.id === id);
     return found ? { ...found } : null;
@@ -486,7 +492,14 @@ export class InMemoryDatabase extends DatabasePort {
   }
 
   async listSuppliers(params: PageQueryParams) {
-    return pageOf(this.state.suppliers.map((s) => ({ ...s })), params);
+    // search 子串匹配 code / name / contact，不区分大小写，与 Prisma 适配器同口径
+    const kw = params.search?.trim().toLowerCase() ?? '';
+    const filtered = kw
+      ? this.state.suppliers.filter((s) =>
+          [s.code, s.name, s.contact ?? ''].some((v) => v.toLowerCase().includes(kw)),
+        )
+      : this.state.suppliers;
+    return pageOf(filtered.map((s) => ({ ...s })), params);
   }
 
   async findSupplier(id: string) {
@@ -501,7 +514,11 @@ export class InMemoryDatabase extends DatabasePort {
     else this.state.suppliers.push(copy);
   }
 
-  async listOrders(params: PageQueryParams) { return pageOf(this.state.orders.map((o) => ({ ...o })), params); }
+  async listOrders(params: PageQueryParams) {
+    // createdAt 倒序，与 Prisma 适配器同口径（此前内存为插入序、生产为倒序）
+    const sorted = [...this.state.orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pageOf(sorted.map((o) => ({ ...o })), params);
+  }
   async findOrder(id: string) {
     const found = this.state.orders.find((o) => o.id === id);
     return found ? { ...found } : null;
@@ -515,13 +532,19 @@ export class InMemoryDatabase extends DatabasePort {
     else this.state.quotations.push(copy);
   }
 
-  async listQuotations(params: PageQueryParams) { return pageOf(this.state.quotations.map((q) => ({ ...q })), params); }
+  async listQuotations(params: PageQueryParams) {
+    const sorted = [...this.state.quotations].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pageOf(sorted.map((q) => ({ ...q })), params);
+  }
   async findQuotation(id: string) {
     const found = this.state.quotations.find((q) => q.id === id);
     return found ? { ...found } : null;
   }
 
-  async listPurchaseOrders(params: PageQueryParams) { return pageOf(this.state.purchaseOrders.map((o) => ({ ...o })), params); }
+  async listPurchaseOrders(params: PageQueryParams) {
+    const sorted = [...this.state.purchaseOrders].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pageOf(sorted.map((o) => ({ ...o })), params);
+  }
   async findPurchaseOrder(id: string) {
     const found = this.state.purchaseOrders.find((o) => o.id === id);
     return found ? { ...found } : null;
@@ -538,7 +561,8 @@ export class InMemoryDatabase extends DatabasePort {
     const list = query?.purchaseOrderId
       ? this.state.receipts.filter((r) => r.purchaseOrderId === query.purchaseOrderId)
       : this.state.receipts;
-    return pageOf(list.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l })) })), params);
+    const sorted = [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return pageOf(sorted.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l })) })), params);
   }
 
   async findReceipt(id: string) {

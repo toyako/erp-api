@@ -66,6 +66,17 @@ function databasePortContract(name: string, makeDb: () => DatabasePort) {
       const page2 = await db.listSuppliers({ page: 2, pageSize: 1, search: `CT-SUP-${suffix}-B` });
       expect(page2.items).toHaveLength(1);
       expect(page2.items[0].id).not.toBe(page.items[0].id);
+
+      // search 不区分大小写，且匹配 name / contact（不只 code）
+      const lower = await db.listSuppliers({ page: 1, pageSize: 10, search: `ct-sup-${suffix}-b` });
+      expect(lower.total).toBe(2);
+      await db.saveSupplier({ ...makeSupplier(`CT-SUP-${suffix}-C`), contact: `联系人-${suffix}` });
+      const byContact = await db.listSuppliers({ page: 1, pageSize: 10, search: `联系人-${suffix}` });
+      expect(byContact.total).toBe(1);
+      expect(byContact.items[0].code).toBe(`CT-SUP-${suffix}-C`);
+      const none = await db.listSuppliers({ page: 1, pageSize: 10, search: `CT-NONE-${suffix}` });
+      expect(none.total).toBe(0);
+      expect(none.items).toHaveLength(0);
     });
 
     it('仓库/SKU/批次往返，批次效期与货位可设可清', async () => {

@@ -1440,9 +1440,21 @@ export class PrismaDatabase extends DatabasePort {
   }
 
   async listSuppliers(params: PageQueryParams) {
+    // search 子串匹配 code / name / contact，不区分大小写，与 InMemory 适配器同口径
+    //（此前两边都忽略 search，契约测试真库首跑抓到 total 漂移）。
+    const kw = params.search?.trim();
+    const where = kw
+      ? {
+          OR: [
+            { code: { contains: kw, mode: 'insensitive' as const } },
+            { name: { contains: kw, mode: 'insensitive' as const } },
+            { contact: { contains: kw, mode: 'insensitive' as const } },
+          ],
+        }
+      : {};
     const [rows, total] = await Promise.all([
-      this.client.supplier.findMany({ orderBy: { createdAt: 'asc' }, ...pageArgs(params) }),
-      this.client.supplier.count(),
+      this.client.supplier.findMany({ where, orderBy: { createdAt: 'asc' }, ...pageArgs(params) }),
+      this.client.supplier.count({ where }),
     ]);
     return toPage(rows.map(toSupplier), total, params);
   }
