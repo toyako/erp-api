@@ -8,6 +8,23 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # Prisma 契约测试真库实证：可丢弃的 Postgres 16 service，
+    # tests/database-port.contract.test.ts 的 Prisma 组仅在 DATABASE_URL
+    # 存在时跑，此前 CI 无库一直 skip，双适配器同口径从未在真库验证。
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp_test
+          POSTGRES_DB: erp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -34,9 +51,24 @@ jobs:
 
       - run: pnpm install
 
+      # DATABASE_URL 只给 migrate 与 test 两步，不设 job 级：
+      # 适配器由 ERP_DB_ADAPTER 决定（src/app.module.ts），单有
+      # DATABASE_URL 本不会让冒烟改走 Prisma；但步骤级更稳妥——
+      # 冒烟保持纯内存适配器口径不变，真库只服务契约测试，
+      # 也避免将来新增读 DATABASE_URL 的代码被 CI 环境悄悄激活。
+      - name: Prisma generate + migrate deploy（契约测试真库）
+        env:
+          DATABASE_URL: postgresql://erp:erp_test@localhost:5432/erp_test
+        run: |
+          pnpm exec prisma generate
+          pnpm exec prisma migrate deploy
+
       - run: pnpm typecheck
 
-      - run: pnpm test
+      - name: Test（含 Prisma 契约组）
+        env:
+          DATABASE_URL: postgresql://erp:erp_test@localhost:5432/erp_test
+        run: pnpm test
 
       - run: pnpm build
 
