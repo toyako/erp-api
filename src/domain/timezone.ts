@@ -36,6 +36,8 @@ function part(timeZone: string, t: number, type: string): number {
 
 /** 某时区在某瞬间相对 UTC 的偏移毫秒（东正西负） */
 export function tzOffsetMs(timeZone: string, t: number): number {
+  // formatToParts 只到秒：先截掉毫秒，否则偏移会少算 t 的毫秒部分
+  t = Math.floor(t / 1000) * 1000;
   const asUTC = Date.UTC(
     part(timeZone, t, 'year'),
     part(timeZone, t, 'month') - 1,

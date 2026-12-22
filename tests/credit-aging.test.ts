@@ -288,6 +288,8 @@ describe("账龄分桶", () => {
     // 上海午夜边界：UTC 16:30 已是上海次日 00:30（age 0），UTC 15:30 仍是上海当日 23:30（age 1）
     expect(calcAgeDays("2026-12-11T16:30:00.000Z", today)).toBe(0)
     expect(calcAgeDays("2026-12-11T15:30:00.000Z", today)).toBe(1)
+    // CST 凌晨 01:00 下的单算当天（age 0），不按 UTC 日期多算一天
+    expect(calcAgeDays("2026-12-22T01:00:00+08:00", "2026-12-22")).toBe(0)
     expect(agingBucket(0)).toBe("within30")
   })
 })

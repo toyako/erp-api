@@ -461,6 +461,29 @@ describe("DashboardService 租户时区（Asia/Shanghai）", () => {
     expect(r.buckets[3]?.amount).toBe(order.total.amount)
   })
 
+  it("CST 凌晨 01:00：趋势今天是 12-22，month/12m 报表与采购报表都落在当期", async () => {
+    vi.setSystemTime(new Date("2026-12-22T01:00:00+08:00"))
+    const { sales, purchase, db, dashboard } = makeDashboard()
+    const sku = await firstSku(db)
+    const order = await sales.createOrder({ lines: [{ skuId: sku.id, quantity: 1 }] })
+    await db.saveSupplier({ id: "00000000-0000-4000-8000-000000000501", tenantId: TENANT_ID, code: "SUP-001", name: "测试供应商", rating: 5, enabled: true })
+    const po = await purchase.createPurchaseOrder({ supplierId: "00000000-0000-4000-8000-000000000501", lines: [{ skuId: sku.id, quantity: 1 }] })
+
+    const o = await dashboard.getOverview()
+    expect(o.trend7[6]?.date).toBe("2026-12-22")
+    expect(o.trend7[6]?.amount).toBe(order.total.amount)
+    expect(o.trend7[5]?.date).toBe("2026-12-21")
+    expect(o.trend7[5]?.amount).toBe(0)
+
+    const month = await dashboard.getReport("month")
+    expect(month.buckets.reduce((n, b) => n + b.amount, 0)).toBe(order.total.amount)
+    const year = await dashboard.getReport("12m")
+    expect(year.buckets[11]?.label).toBe("2026-12")
+    expect(year.buckets[11]?.amount).toBe(order.total.amount)
+    const purchaseMonth = await dashboard.getPurchaseReport("month")
+    expect(purchaseMonth.buckets.reduce((n, b) => n + b.amount, 0)).toBe(po.total.amount)
+  })
+
   it("财务月汇总：12-01 02:00 已付款的单算 12 月（UTC 下是 11-30）", async () => {
     vi.setSystemTime(new Date("2026-12-01T02:00:00+08:00"))
     const { sales, db, dashboard } = makeDashboard()
